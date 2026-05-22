@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import { supabase } from '@/lib/supabase';
+import { dbService } from '@/lib/sync/dbService';
 import {
   ExerciseType,
   calculate1RM,
@@ -58,6 +59,7 @@ export interface CompletedSession {
   day_number: number;
   date: string;
   total_volume: number;
+  is_completed?: boolean;
 }
 
 export interface ExerciseLog {
@@ -119,7 +121,7 @@ interface SupabaseState {
   exerciseLogs: ExerciseLog[];
   completedSessions: CompletedSession[];
   loading: boolean;
-  avatarUrl: string | null;
+  avatarUrl: null | string;
 
   fetchProfile: () => Promise<void>;
   fetchTrainingLogs: () => Promise<void>;
@@ -164,80 +166,105 @@ export const useStore = create<SupabaseState>((set, get) => ({
 
   fetchProfile: async () => {
     set({ loading: true });
-    const {
-      data: { user },
-    } = await supabase.auth.getUser();
-    if (!user) {
-      set({ profile: null, avatarUrl: null, loading: false });
-      return;
-    }
+    try {
+      const {
+        data: { user },
+        error: userError,
+      } = await supabase.auth.getUser();
 
-    const meta = (user.user_metadata ?? {}) as Record<string, unknown>;
-    const avatar = typeof meta.avatar_url === 'string' ? meta.avatar_url : null;
-    const displayName =
-      typeof meta.display_name === 'string'
-        ? meta.display_name
-        : typeof meta.full_name === 'string'
-          ? meta.full_name
-          : typeof meta.given_name === 'string'
-            ? meta.given_name
-            : typeof meta.name === 'string'
-              ? meta.name
-              : undefined;
-
-    set({ avatarUrl: avatar });
-
-    let raw: RawProfile | null = null;
-    let retries = FETCH_RETRY_COUNT;
-
-    while (retries > 0 && !raw) {
-      const { data } = await supabase.from('profiles').select('*').eq('user_id', user.id).single();
-
-      if (data) {
-        raw = data as RawProfile;
-      } else {
-        retries--;
-        if (retries > 0) await new Promise((res) => setTimeout(res, FETCH_RETRY_DELAY_MS));
+      if (userError) {
+        if (userError.message?.includes('fetch') || !navigator.onLine) {
+          console.warn('Offline mode: Using cached session if available.');
+          set({ loading: false });
+          return;
+        }
+        set({ profile: null, avatarUrl: null, loading: false });
+        return;
       }
-    }
 
-    if (raw) {
-      // If profile exists but display_name is missing and we have one from OAuth, sync it
-      if (!raw.display_name && displayName) {
-        await supabase
+      if (!user) {
+        set({ profile: null, avatarUrl: null, loading: false });
+        return;
+      }
+
+      const meta = (user.user_metadata ?? {}) as Record<string, unknown>;
+      const avatar = typeof meta.avatar_url === 'string' ? meta.avatar_url : null;
+      const displayName =
+        typeof meta.display_name === 'string'
+          ? meta.display_name
+          : typeof meta.full_name === 'string'
+            ? meta.full_name
+            : typeof meta.given_name === 'string'
+              ? meta.given_name
+              : typeof meta.name === 'string'
+                ? meta.name
+                : undefined;
+
+      set({ avatarUrl: avatar });
+
+      let raw: RawProfile | null = null;
+      let retries = FETCH_RETRY_COUNT;
+
+      while (retries > 0 && !raw) {
+        const { data } = await supabase
           .from('profiles')
-          .update({ display_name: displayName })
-          .eq('user_id', user.id);
-        raw.display_name = displayName;
+          .select('*')
+          .eq('user_id', user.id)
+          .single();
+
+        if (data) {
+          raw = data as RawProfile;
+        } else {
+          retries--;
+          if (retries > 0) await new Promise((res) => setTimeout(res, FETCH_RETRY_DELAY_MS));
+        }
       }
-      set({ profile: normalizeProfile(raw), loading: false });
-      return;
-    }
 
-    const seedProfile: RawProfile = {
-      user_id: user.id,
-      ...DEFAULT_PROFILE_VALUES,
-      display_name: displayName,
-    };
+      if (raw) {
+        if (!raw.display_name && displayName) {
+          await dbService.perform('profiles', 'UPDATE', {
+            user_id: raw.user_id,
+            display_name: displayName,
+          });
+          raw.display_name = displayName;
+        }
+        set({ profile: normalizeProfile(raw), loading: false });
+        return;
+      }
 
-    const { data: inserted, error: insertError } = await supabase
-      .from('profiles')
-      .insert(seedProfile)
-      .select()
-      .single();
+      const seedProfile: RawProfile = {
+        user_id: user.id,
+        ...DEFAULT_PROFILE_VALUES,
+        display_name: displayName,
+      };
 
-    if (insertError) {
-      const { data: final } = await supabase
+      const { data: inserted, error: insertError } = await supabase
         .from('profiles')
-        .select('*')
-        .eq('user_id', user.id)
+        .insert(seedProfile)
+        .select()
         .single();
-      set({
-        profile: final ? normalizeProfile(final as RawProfile) : null,
-        loading: false,
-      });
-    } else {
-      set({ profile: normalizeProfile(inserted as RawProfile), loading: false });
+
+      if (insertError) {
+        const { data: final } = await supabase
+          .from('profiles')
+          .select('*')
+          .eq('user_id', user.id)
+          .single();
+        set({
+          profile: final ? normalizeProfile(final as RawProfile) : null,
+          loading: false,
+        });
+      } else {
+        set({ profile: normalizeProfile(inserted as RawProfile), loading: false });
+      }
+    } catch (err: unknown) {
+      const error = err as Error;
+      if (error.message?.includes('fetch') || !navigator.onLine) {
+        console.warn('Offline mode detected during fetch.');
+      } else {
+        console.error('Unexpected error during fetch:', error);
+      }
+      set({ loading: false });
     }
   },
 
@@ -245,28 +272,37 @@ export const useStore = create<SupabaseState>((set, get) => ({
     const { profile } = get();
     if (!profile) return;
 
-    const [logsRes, sessionsRes] = await Promise.all([
-      supabase
-        .from('exercise_logs')
-        .select('*')
-        .eq('user_id', profile.user_id)
-        .order('date', { ascending: false }),
-      supabase
-        .from('completed_sessions')
-        .select('*')
-        .eq('user_id', profile.user_id)
-        .order('date', { ascending: false }),
-    ]);
+    try {
+      const [logsRes, sessionsRes] = await Promise.all([
+        supabase
+          .from('exercise_logs')
+          .select('*')
+          .eq('user_id', profile.user_id)
+          .order('date', { ascending: false }),
+        supabase
+          .from('completed_sessions')
+          .select('*')
+          .eq('user_id', profile.user_id)
+          .order('date', { ascending: false }),
+      ]);
 
-    if (!logsRes.error && logsRes.data) {
-      const normalized: ExerciseLog[] = logsRes.data.map((log) => ({
-        ...(log as ExerciseLog),
-        exercise_name: normalizeExerciseName((log as ExerciseLog).exercise_name),
-      }));
-      set({ exerciseLogs: normalized });
-    }
-    if (!sessionsRes.error && sessionsRes.data) {
-      set({ completedSessions: sessionsRes.data as CompletedSession[] });
+      if (!logsRes.error && logsRes.data) {
+        const normalized: ExerciseLog[] = logsRes.data.map((log) => ({
+          ...(log as ExerciseLog),
+          exercise_name: normalizeExerciseName((log as ExerciseLog).exercise_name),
+        }));
+        set({ exerciseLogs: normalized });
+      }
+      if (!sessionsRes.error && sessionsRes.data) {
+        set({ completedSessions: sessionsRes.data as CompletedSession[] });
+      }
+    } catch (err: unknown) {
+      const error = err as Error;
+      if (error.message?.includes('fetch') || !navigator.onLine) {
+        console.warn('Offline mode: Could not fetch training logs, using local state.');
+      } else {
+        console.error('Error fetching training logs:', error);
+      }
     }
   },
 
@@ -283,22 +319,57 @@ export const useStore = create<SupabaseState>((set, get) => ({
     const dateIso = new Date().toISOString();
     const totalVolume = totalWeight * reps;
 
-    const { data: sessionData } = await supabase
-      .from('completed_sessions')
-      .insert({
+    const sessionRes = await dbService.perform('completed_sessions', 'INSERT', {
+      user_id: profile.user_id,
+      week_number: week,
+      day_number: day,
+      date: dateIso,
+      total_volume: totalVolume,
+    });
+
+    const logRes = await dbService.perform('exercise_logs', 'INSERT', {
+      session_id: sessionRes.data?.id,
+      user_id: profile.user_id,
+      date: dateIso,
+      exercise_name: exercise,
+      body_weight_used: bodyWeight,
+      added_weight: addedWeight,
+      total_weight: totalWeight,
+      reps,
+      rpe,
+      form_tags: formTags,
+      calculated_1rm: new1RM,
+      is_pr: isPR,
+    });
+
+    await dbService.perform('profiles', 'UPDATE', {
+      user_id: profile.user_id,
+      body_weight: bodyWeight,
+      [profileColumn]: updatedMax,
+    });
+
+    set({
+      profile: {
+        ...profile,
+        body_weight: bodyWeight,
+        [profileColumn]: updatedMax,
+      },
+    });
+
+    if (typeof window !== 'undefined' && navigator.onLine) {
+      get().fetchTrainingLogs();
+    } else {
+      const newSession: CompletedSession = {
+        id: sessionRes.data?.id,
         user_id: profile.user_id,
         week_number: week,
         day_number: day,
         date: dateIso,
         total_volume: totalVolume,
-      })
-      .select('id')
-      .single();
-
-    const { data: logData } = await supabase
-      .from('exercise_logs')
-      .insert({
-        session_id: sessionData?.id,
+      };
+      const newLog: ExerciseLog = {
+        id: logRes.data?.id,
+        session_id: sessionRes.data?.id,
         user_id: profile.user_id,
         date: dateIso,
         exercise_name: exercise,
@@ -310,46 +381,43 @@ export const useStore = create<SupabaseState>((set, get) => ({
         form_tags: formTags,
         calculated_1rm: new1RM,
         is_pr: isPR,
-      })
-      .select('id')
-      .single();
-
-    const { error } = await supabase
-      .from('profiles')
-      .update({
-        body_weight: bodyWeight,
-        [profileColumn]: updatedMax,
-      })
-      .eq('user_id', profile.user_id);
-
-    if (!error) {
-      set({
-        profile: {
-          ...profile,
-          body_weight: bodyWeight,
-          [profileColumn]: updatedMax,
-        },
-      });
-      get().fetchTrainingLogs();
+      };
+      set((state) => ({
+        completedSessions: [newSession, ...state.completedSessions],
+        exerciseLogs: [newLog, ...state.exerciseLogs],
+      }));
     }
 
-    return { isPR, new1RM, logId: logData?.id ?? '' };
+    return { isPR, new1RM, logId: logRes.data?.id ?? '' };
   },
 
   updateLogFeedback: async (logId, rpe, formTags) => {
     if (!logId) return;
-    await supabase.from('exercise_logs').update({ rpe, form_tags: formTags }).eq('id', logId);
-    get().fetchTrainingLogs();
+    await dbService.perform('exercise_logs', 'UPDATE', {
+      id: logId,
+      rpe,
+      form_tags: formTags,
+    });
+
+    if (typeof window !== 'undefined' && navigator.onLine) {
+      get().fetchTrainingLogs();
+    } else {
+      set((state) => ({
+        exerciseLogs: state.exerciseLogs.map((log) =>
+          log.id === logId ? { ...log, rpe, form_tags: formTags } : log
+        ),
+      }));
+    }
   },
 
   updateBodyweight: async (bodyWeight) => {
     const { profile } = get();
     if (!profile) return;
 
-    const { error } = await supabase
-      .from('profiles')
-      .update({ body_weight: bodyWeight })
-      .eq('user_id', profile.user_id);
+    const { error } = await dbService.perform('profiles', 'UPDATE', {
+      user_id: profile.user_id,
+      body_weight: bodyWeight,
+    });
 
     if (!error) {
       set({ profile: { ...profile, body_weight: bodyWeight } });
@@ -360,10 +428,10 @@ export const useStore = create<SupabaseState>((set, get) => ({
     const { profile } = get();
     if (!profile) return;
 
-    const { error } = await supabase
-      .from('profiles')
-      .update(updates)
-      .eq('user_id', profile.user_id);
+    const { error } = await dbService.perform('profiles', 'UPDATE', {
+      user_id: profile.user_id,
+      ...updates,
+    });
 
     if (error) {
       console.error('Error updating profile:', error);
@@ -381,10 +449,10 @@ export const useStore = create<SupabaseState>((set, get) => ({
     }
 
     const column = EXERCISE_TO_PROFILE_COLUMN[exercise];
-    const { error } = await supabase
-      .from('profiles')
-      .update({ [column]: value })
-      .eq('user_id', profile.user_id);
+    const { error } = await dbService.perform('profiles', 'UPDATE', {
+      user_id: profile.user_id,
+      [column]: value,
+    });
 
     if (error) {
       console.error('Error updating 1RM:', error);
@@ -426,7 +494,7 @@ export const useStore = create<SupabaseState>((set, get) => ({
 
     if (typeof name === 'string') {
       metadataPatch.display_name = name;
-      metadataPatch.name = name; // Maintain for compatibility
+      metadataPatch.name = name;
     }
     if (avatarUrl !== undefined) metadataPatch.avatar_url = avatarUrl;
     if (Object.keys(metadataPatch).length > 0) payload.data = metadataPatch;
@@ -441,7 +509,6 @@ export const useStore = create<SupabaseState>((set, get) => ({
       throw error;
     }
 
-    // Sync with local profile state if name changed
     if (typeof name === 'string') {
       const { profile } = get();
       if (profile) {
@@ -478,13 +545,11 @@ export const useStore = create<SupabaseState>((set, get) => ({
     const { profile } = get();
     if (!profile) return;
 
-    const { error } = await supabase
-      .from('profiles')
-      .update({
-        ...data,
-        onboarding_completed: true,
-      })
-      .eq('user_id', profile.user_id);
+    const { error } = await dbService.perform('profiles', 'UPDATE', {
+      user_id: profile.user_id,
+      ...data,
+      onboarding_completed: true,
+    });
 
     if (error) {
       console.error('Error completing onboarding:', error);

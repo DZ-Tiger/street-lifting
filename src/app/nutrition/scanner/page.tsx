@@ -390,7 +390,10 @@ const AnalyzingView = ({ onCancel }: { onCancel: () => void }) => {
 
   return (
     <div className="absolute inset-0 flex flex-col" style={{ background: PALETTE.carbon }}>
-      <div className="flex items-center justify-between px-5 pt-3 pb-4">
+      <div
+        className="flex items-center justify-between px-5 pb-4"
+        style={{ paddingTop: 'calc(var(--safe-top) + 0.75rem)' }}
+      >
         <button
           type="button"
           aria-label="Back"
@@ -553,7 +556,10 @@ const ResultView = ({
 
   return (
     <div className="flex flex-col h-full" style={{ background: PALETTE.bg, color: PALETTE.fg }}>
-      <div className="flex items-center justify-between px-5 pt-3 pb-4">
+      <div
+        className="flex items-center justify-between px-5 pb-4"
+        style={{ paddingTop: 'calc(var(--safe-top) + 0.75rem)' }}
+      >
         <button
           type="button"
           aria-label="Back"
@@ -1126,18 +1132,24 @@ async function lookupBarcode(barcode: string): Promise<NutritionResponse | null>
   }
 }
 
-/* ─────────────────────── BarcodeReaderView ─────────────────────── */
+/* ─────────────────────── UnifiedCameraView ─────────────────────── */
 
-const BarcodeReaderView = ({
-  onDetected,
-  isActive,
-}: {
-  onDetected: (barcode: string) => void;
-  isActive: boolean;
-}) => {
+interface UnifiedCameraViewHandle {
+  takePhoto: () => string | null;
+}
+
+const UnifiedCameraView = React.forwardRef<
+  UnifiedCameraViewHandle,
+  {
+    onDetected: (barcode: string) => void;
+    isActive: boolean;
+    scanMode: ScanMode;
+  }
+>(({ onDetected, isActive, scanMode }, ref) => {
   const videoRef = React.useRef<HTMLVideoElement>(null);
   const onDetectedRef = React.useRef(onDetected);
   const isActiveRef = React.useRef(isActive);
+  const scanModeRef = React.useRef(scanMode);
   const [permState, setPermState] = React.useState<
     'checking' | 'granted' | 'denied' | 'unavailable'
   >('checking');
@@ -1146,7 +1158,26 @@ const BarcodeReaderView = ({
   React.useEffect(() => {
     onDetectedRef.current = onDetected;
     isActiveRef.current = isActive;
-  }, [onDetected, isActive]);
+    scanModeRef.current = scanMode;
+  }, [onDetected, isActive, scanMode]);
+
+  React.useImperativeHandle(ref, () => ({
+    takePhoto: () => {
+      if (!videoRef.current) return null;
+      try {
+        const canvas = document.createElement('canvas');
+        canvas.width = videoRef.current.videoWidth;
+        canvas.height = videoRef.current.videoHeight;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) return null;
+        ctx.drawImage(videoRef.current, 0, 0);
+        return canvas.toDataURL('image/jpeg', 0.8);
+      } catch (err) {
+        console.error('Photo capture failed', err);
+        return null;
+      }
+    },
+  }));
 
   React.useEffect(() => {
     if (!videoRef.current) return;
@@ -1167,13 +1198,20 @@ const BarcodeReaderView = ({
       }
       try {
         stream = await navigator.mediaDevices.getUserMedia({
-          video: { facingMode: { ideal: 'environment' } },
+          video: {
+            facingMode: { ideal: 'environment' },
+            width: { ideal: 1280 },
+            height: { ideal: 720 },
+          },
         });
         if (stopped) {
           stream.getTracks().forEach((t) => t.stop());
           return;
         }
         setPermState('granted');
+        if (videoRef.current) {
+          videoRef.current.srcObject = stream;
+        }
       } catch (err) {
         if (stopped) return;
         const name = err instanceof Error ? err.name : '';
@@ -1183,30 +1221,20 @@ const BarcodeReaderView = ({
         return;
       }
 
+      // Barcode scanning logic
       try {
         const { BrowserMultiFormatReader } = await import('@zxing/browser');
-        if (stopped) {
-          stream?.getTracks().forEach((t) => t.stop());
-          return;
-        }
+        if (stopped) return;
         const reader = new BrowserMultiFormatReader();
         reader
           .decodeFromStream(stream!, videoRef.current!, (result, err, controls) => {
-            if (result && !stopped && isActiveRef.current) {
+            if (result && !stopped && isActiveRef.current && scanModeRef.current === 'barcode') {
               stopped = true;
               controls.stop();
               onDetectedRef.current(result.getText());
             }
             if (err) {
-              if (
-                err.name === 'NotFoundException' ||
-                err.name === 'ChecksumException' ||
-                err.name === 'FormatException'
-              ) {
-                // Noise
-              } else {
-                console.error(err);
-              }
+              // Ignore common noise exceptions
             }
             if (!stopReader) stopReader = () => controls.stop();
           })
@@ -1215,11 +1243,10 @@ const BarcodeReaderView = ({
             if (stopped) controls.stop();
           })
           .catch(() => {
-            if (!stopped) setPermState('unavailable');
+            // Error in reader setup
           });
       } catch {
-        if (!stopped) setPermState('unavailable');
-        stream?.getTracks().forEach((t) => t.stop());
+        // ZXing failed to load or start
       }
     };
 
@@ -1288,7 +1315,9 @@ const BarcodeReaderView = ({
       )}
     </div>
   );
-};
+});
+
+UnifiedCameraView.displayName = 'UnifiedCameraView';
 
 /* ─────────────────────── Main Page ─────────────────────── */
 
@@ -1304,11 +1333,10 @@ export interface NutritionScreenProps {
   /** Called when the user taps the dashboard back button. Defaults to router.back(). */
   onBack?: () => void;
   /**
-   * CSS value for how far the dashboard FABs sit above the screen bottom.
-   * Defaults to `env(safe-area-inset-bottom, 0px)` for standalone usage; pass
-   * `calc(76px + env(safe-area-inset-bottom, 0px))` when embedded behind a BottomNav.
+   * Extra pixels of space the screen should leave at the bottom (e.g. when rendered
+   * inside the main app behind a BottomNav). Default: 0.
    */
-  bottomInset?: string;
+  bottomInset?: number;
   /** Hides the dashboard back button entirely (use when navigation is handled outside). */
   hideBackButton?: boolean;
   /** Notifies the parent whenever the internal view changes (useful for hiding BottomNav). */
@@ -1317,13 +1345,13 @@ export interface NutritionScreenProps {
 
 export function NutritionScreen({
   onBack,
-  bottomInset = 'env(safe-area-inset-bottom, 0px)',
+  bottomInset = 0,
   hideBackButton = false,
   onViewChange,
 }: NutritionScreenProps = {}) {
   useSkin();
   const router = useRouter();
-  const fileInputRef = useRef<HTMLInputElement>(null);
+  const cameraRef = useRef<UnifiedCameraViewHandle>(null);
   const galleryInputRef = useRef<HTMLInputElement>(null);
 
   const handleBack = onBack ?? (() => router.back());
@@ -1373,6 +1401,51 @@ export function NutritionScreen({
     }
   };
 
+  const processImage = async (dataUrl: string) => {
+    setImage(dataUrl);
+    setScanResult(null);
+    changeView('analyzing');
+    try {
+      const response = await fetch('/api/nutrition/scan', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ image: dataUrl }),
+      });
+      if (!response.ok) throw new Error('Scan request failed');
+      const data: NutritionResponse = await response.json();
+      setScanResult(data);
+      changeView('result');
+    } catch (error) {
+      console.error('Scan capture failed', error);
+      toast.error('The AI could not analyze this image.');
+      setImage(null);
+      changeView('scanner');
+    }
+  };
+
+  const handleCapture = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const compressed = await compressImage(file);
+      processImage(compressed);
+    } catch (error) {
+      console.error('Gallery image processing failed', error);
+      toast.error('Could not process this image.');
+    }
+  };
+
+  const handleTakePhoto = () => {
+    if (cameraRef.current) {
+      const dataUrl = cameraRef.current.takePhoto();
+      if (dataUrl) {
+        processImage(dataUrl);
+      } else {
+        toast.error('Could not capture photo.');
+      }
+    }
+  };
+
   const todayMeals = useMemo(() => {
     const today = new Date().toDateString();
     return meals.filter((m) => new Date(m.timestamp).toDateString() === today);
@@ -1404,31 +1477,6 @@ export function NutritionScreen({
       ),
     [todayMeals]
   );
-
-  const handleCapture = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    try {
-      const compressed = await compressImage(file);
-      setImage(compressed);
-      setScanResult(null);
-      changeView('analyzing');
-      const response = await fetch('/api/nutrition/scan', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ image: compressed }),
-      });
-      if (!response.ok) throw new Error('Scan request failed');
-      const data: NutritionResponse = await response.json();
-      setScanResult(data);
-      changeView('result');
-    } catch (error) {
-      console.error('Scan capture failed', error);
-      toast.error('The AI could not analyze this image.');
-      setImage(null);
-      changeView('scanner');
-    }
-  };
 
   const handleSaveScanned = async (
     portion: number,
@@ -1471,19 +1519,22 @@ export function NutritionScreen({
       const log = insertLog as { id: string; created_at: string } | null;
       const now = log?.created_at ? new Date(log.created_at) : new Date();
       const timeStr = now.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' });
-      addMeal({
-        id: log?.id ?? Math.random().toString(36).substring(2, 9),
-        time: timeStr,
-        timestamp: now.getTime(),
-        mealName: scanResult.mealName,
-        calories: finalCalories,
-        macros: { protein: finalProtein, carbs: finalCarbs, fat: finalFat },
-        micros: scanResult.micros,
-        portion,
-        baseCalories: scanResult.calories,
-        baseMacros: macros,
-        estimatedWeightGrams: scanResult.estimatedWeightGrams,
-      });
+      addMeal(
+        {
+          id: log?.id ?? Math.random().toString(36).substring(2, 9),
+          time: timeStr,
+          timestamp: now.getTime(),
+          mealName: scanResult.mealName,
+          calories: finalCalories,
+          macros: { protein: finalProtein, carbs: finalCarbs, fat: finalFat },
+          micros: scanResult.micros,
+          portion,
+          baseCalories: scanResult.calories,
+          baseMacros: macros,
+          estimatedWeightGrams: scanResult.estimatedWeightGrams,
+        },
+        user.id
+      );
       toast.success('Meal saved.');
       setImage(null);
       setScanResult(null);
@@ -1532,16 +1583,19 @@ export function NutritionScreen({
       const log = insertLog as { id: string; created_at: string } | null;
       const now = log?.created_at ? new Date(log.created_at) : new Date();
       const timeStr = now.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' });
-      addMeal({
-        id: log?.id ?? Math.random().toString(36).substring(2, 9),
-        time: timeStr,
-        timestamp: now.getTime(),
-        mealName: data.name,
-        calories: data.calories,
-        macros: { protein: data.protein, carbs: data.carbs, fat: data.fat },
-        micros: [],
-        portion: 1,
-      });
+      addMeal(
+        {
+          id: log?.id ?? Math.random().toString(36).substring(2, 9),
+          time: timeStr,
+          timestamp: now.getTime(),
+          mealName: data.name,
+          calories: data.calories,
+          macros: { protein: data.protein, carbs: data.carbs, fat: data.fat },
+          micros: [],
+          portion: 1,
+        },
+        user.id
+      );
       toast.success('Meal added.');
       setManualOpen(false);
     } catch (error) {
@@ -1565,9 +1619,14 @@ export function NutritionScreen({
   if (!isHydrated) return null;
 
   const renderDashboard = () => (
-    <div className="absolute inset-0 flex flex-col" style={{ background: PALETTE.bg }}>
-      {!hideBackButton && (
-        <div className="flex items-center px-5 pt-3 pb-4">
+    <div className="flex flex-col h-full" style={{ background: PALETTE.bg }}>
+      <div
+        className="flex items-center justify-between px-5 pb-4"
+        style={{ paddingTop: 'calc(var(--safe-top) + 0.75rem)' }}
+      >
+        {hideBackButton ? (
+          <div className="h-11 w-11" />
+        ) : (
           <button
             type="button"
             aria-label="Back"
@@ -1577,13 +1636,17 @@ export function NutritionScreen({
           >
             <ChevronLeft size={22} strokeWidth={1.75} />
           </button>
+        )}
+        <div
+          className="text-[11px] font-medium uppercase tracking-[0.28em]"
+          style={{ color: PALETTE.fg }}
+        >
+          Nutrition
         </div>
-      )}
+        <div className="h-11 w-11" />
+      </div>
 
-      <div
-        className="flex-1 overflow-y-auto"
-        style={{ paddingBottom: `calc(${bottomInset} + 160px)` }}
-      >
+      <div className="flex-1 overflow-y-auto" style={{ paddingBottom: `${bottomInset + 160}px` }}>
         <div className="px-5 mb-4 flex items-center justify-between">
           <div>
             <div className="text-[20px] font-medium leading-tight" style={{ color: PALETTE.fg }}>
@@ -1706,9 +1769,9 @@ export function NutritionScreen({
       <div
         className="absolute left-0 right-0 px-5 pt-10 pointer-events-none"
         style={{
-          bottom: bottomInset,
+          bottom: `${bottomInset}px`,
           background: `linear-gradient(to top, ${PALETTE.bg} 60%, transparent)`,
-          paddingBottom: '1.5rem',
+          paddingBottom: 'calc(var(--safe-bottom) + 1.5rem)',
         }}
       >
         <div className="pointer-events-auto flex gap-2.5">
@@ -1724,7 +1787,7 @@ export function NutritionScreen({
           <button
             type="button"
             onClick={() => changeView('scanner')}
-            className="h-14 flex-1 rounded-2xl flex items-center justify-center gap-2.5 active:scale-[0.98] transition hover:opacity-90"
+            className="h-14 flex-1 rounded-2xl flex items-center justify-center gap-2.5 active:scale-95 transition hover:opacity-90"
             style={{ background: PALETTE.fg, color: PALETTE.bg }}
           >
             <Camera size={18} strokeWidth={1.75} />
@@ -1737,9 +1800,17 @@ export function NutritionScreen({
 
   const renderScanner = () => (
     <div className="absolute inset-0 overflow-hidden" style={{ background: PALETTE.carbon }}>
-      <BarcodeReaderView onDetected={handleBarcodeDetected} isActive={scanMode === 'barcode'} />
+      <UnifiedCameraView
+        ref={cameraRef}
+        onDetected={handleBarcodeDetected}
+        isActive={view === 'scanner'}
+        scanMode={scanMode}
+      />
 
-      <div className="absolute top-0 left-0 right-0 flex items-center justify-between px-5 pt-3 pb-4 z-10 bg-gradient-to-b from-black/50 to-transparent">
+      <div
+        className="absolute top-0 left-0 right-0 flex items-center justify-between px-5 pb-4 z-10 bg-gradient-to-b from-black/50 to-transparent"
+        style={{ paddingTop: 'calc(var(--safe-top) + 0.75rem)' }}
+      >
         <button
           type="button"
           aria-label="Back"
@@ -1828,7 +1899,7 @@ export function NutritionScreen({
             aria-label={scanMode === 'barcode' ? 'Scanning barcode…' : 'Capture meal'}
             disabled={scanMode === 'barcode'}
             onClick={() => {
-              if (scanMode === 'ai') fileInputRef.current?.click();
+              if (scanMode === 'ai') handleTakePhoto();
             }}
             className="relative h-[76px] w-[76px] rounded-full border-[3px] border-white/80 flex items-center justify-center active:scale-95 transition disabled:opacity-50"
           >
@@ -1844,14 +1915,6 @@ export function NutritionScreen({
         </div>
       </div>
 
-      <input
-        type="file"
-        accept="image/*"
-        capture="environment"
-        className="hidden"
-        ref={fileInputRef}
-        onChange={handleCapture}
-      />
       <input
         type="file"
         accept="image/*"

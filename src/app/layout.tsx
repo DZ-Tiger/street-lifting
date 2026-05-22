@@ -2,6 +2,7 @@ import type { Metadata, Viewport } from 'next';
 import { Geist, Geist_Mono } from 'next/font/google';
 import './globals.css';
 import { Toaster } from '@/components/ui/sonner';
+import { SyncStatusBanner } from '@/components/SyncStatusBanner';
 
 const geist = Geist({ subsets: ['latin'], variable: '--font-geist' });
 const geistMono = Geist_Mono({ subsets: ['latin'], variable: '--font-geist-mono' });
@@ -46,6 +47,7 @@ export default function RootLayout({
       <body
         className={`font-sans bg-slate-50 text-slate-900 min-h-screen antialiased ${geist.variable} ${geistMono.variable}`}
       >
+        <SyncStatusBanner />
         {children}
         <Toaster position="top-center" richColors />
       </body>

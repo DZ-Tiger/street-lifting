@@ -484,12 +484,30 @@ export default function LoginPage() {
         if (user && !error) {
           router.push('/');
         } else if (error) {
-          // If there's an error (like invalid refresh token), sign out to clear local state
+          // If it's a network error, assume user might still be logged in (use session)
+          if (error.message?.includes('fetch') || !navigator.onLine) {
+            const {
+              data: { session },
+            } = await supabase.auth.getSession();
+            if (session) {
+              router.push('/');
+              return;
+            }
+          }
+          // If there's a real auth error (like invalid refresh token), sign out to clear local state
           console.warn('Login page auth check error, clearing session:', error.message);
           await supabase.auth.signOut();
         }
-      } catch (err) {
-        console.error('Unexpected auth error in login page:', err);
+      } catch (err: unknown) {
+        const error = err as Error;
+        if (error.message?.includes('fetch') || !navigator.onLine) {
+          const {
+            data: { session },
+          } = await supabase.auth.getSession();
+          if (session) router.push('/');
+        } else {
+          console.error('Unexpected auth error in login page:', error);
+        }
       }
     };
     checkUser();

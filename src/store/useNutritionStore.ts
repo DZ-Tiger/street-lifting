@@ -2,6 +2,7 @@ import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
 import { caloriesFromMacros } from '@/lib/nutrition';
 import { supabase } from '@/lib/supabase';
+import { dbService } from '@/lib/sync/dbService';
 
 export type { Gender, GoalType, NutritionTargets, ActivityLevel } from '@/lib/nutrition';
 export {
@@ -42,10 +43,10 @@ export interface HistoryItem {
 
 interface NutritionState {
   meals: HistoryItem[];
-  addMeal: (meal: HistoryItem) => void;
-  removeMeal: (id: string) => void;
-  updateMealPortion: (id: string, newPortion: number) => void;
-  updateMealMacros: (id: string, newMacros: MacroSet) => void;
+  addMeal: (meal: HistoryItem, userId: string) => Promise<void>;
+  removeMeal: (id: string) => Promise<void>;
+  updateMealPortion: (id: string, newPortion: number) => Promise<void>;
+  updateMealMacros: (id: string, newMacros: MacroSet) => Promise<void>;
   fetchMeals: (userId: string) => Promise<void>;
 }
 
@@ -65,25 +66,34 @@ export const useNutritionStore = create<NutritionState>()(
     (set, get) => ({
       meals: [],
 
-      addMeal: (meal) =>
+      addMeal: async (meal, userId) => {
+        // Optimistic UI
         set((state) => ({
           meals: [meal, ...state.meals],
-        })),
+        }));
 
-      removeMeal: (id) => {
+        await dbService.perform('nutrition_logs', 'INSERT', {
+          id: meal.id,
+          user_id: userId,
+          meal_name: meal.mealName,
+          calories: meal.calories,
+          protein: meal.macros.protein,
+          carbs: meal.macros.carbs,
+          fat: meal.macros.fat,
+          micros: meal.micros,
+          created_at: new Date(meal.timestamp).toISOString(),
+        });
+      },
+
+      removeMeal: async (id) => {
         set((state) => ({
           meals: state.meals.filter((m) => m.id !== id),
         }));
-        supabase
-          .from('nutrition_logs')
-          .delete()
-          .eq('id', id)
-          .then(({ error }) => {
-            if (error) console.error('Failed to delete meal from DB:', error);
-          });
+
+        await dbService.perform('nutrition_logs', 'DELETE', { id });
       },
 
-      updateMealPortion: (id, newPortion) => {
+      updateMealPortion: async (id, newPortion) => {
         const meal = get().meals.find((m) => m.id === id);
         if (!meal) return;
 
@@ -112,21 +122,16 @@ export const useNutritionStore = create<NutritionState>()(
           }),
         }));
 
-        supabase
-          .from('nutrition_logs')
-          .update({
-            calories: updatedCalories,
-            protein: updatedProtein,
-            carbs: updatedCarbs,
-            fat: updatedFat,
-          })
-          .eq('id', id)
-          .then(({ error }) => {
-            if (error) console.error('Failed to update meal portion in DB:', error);
-          });
+        await dbService.perform('nutrition_logs', 'UPDATE', {
+          id,
+          calories: updatedCalories,
+          protein: updatedProtein,
+          carbs: updatedCarbs,
+          fat: updatedFat,
+        });
       },
 
-      updateMealMacros: (id, newMacros) => {
+      updateMealMacros: async (id, newMacros) => {
         const meal = get().meals.find((m) => m.id === id);
         if (!meal) return;
 
@@ -153,46 +158,50 @@ export const useNutritionStore = create<NutritionState>()(
           }),
         }));
 
-        supabase
-          .from('nutrition_logs')
-          .update({
-            calories: updatedCalories,
-            protein: updatedProtein,
-            carbs: updatedCarbs,
-            fat: updatedFat,
-          })
-          .eq('id', id)
-          .then(({ error }) => {
-            if (error) console.error('Failed to update meal macros in DB:', error);
-          });
+        await dbService.perform('nutrition_logs', 'UPDATE', {
+          id,
+          calories: updatedCalories,
+          protein: updatedProtein,
+          carbs: updatedCarbs,
+          fat: updatedFat,
+        });
       },
 
       fetchMeals: async (userId) => {
-        const { data, error } = await supabase
-          .from('nutrition_logs')
-          .select('*')
-          .eq('user_id', userId)
-          .order('created_at', { ascending: false });
+        try {
+          const { data, error } = await supabase
+            .from('nutrition_logs')
+            .select('*')
+            .eq('user_id', userId)
+            .order('created_at', { ascending: false });
 
-        if (error || !data) return;
+          if (error || !data) return;
 
-        const meals: HistoryItem[] = (data as DbRow[]).map((row) => {
-          const createdAt = new Date(row.created_at);
-          return {
-            id: row.id,
-            time: createdAt.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' }),
-            timestamp: createdAt.getTime(),
-            mealName: row.meal_name,
-            calories: row.calories,
-            macros: { protein: row.protein, carbs: row.carbs, fat: row.fat },
-            micros: row.micros ?? [],
-            portion: 1,
-            baseCalories: row.calories,
-            baseMacros: { protein: row.protein, carbs: row.carbs, fat: row.fat },
-          };
-        });
+          const meals: HistoryItem[] = (data as DbRow[]).map((row) => {
+            const createdAt = new Date(row.created_at);
+            return {
+              id: row.id,
+              time: createdAt.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' }),
+              timestamp: createdAt.getTime(),
+              mealName: row.meal_name,
+              calories: row.calories,
+              macros: { protein: row.protein, carbs: row.carbs, fat: row.fat },
+              micros: row.micros ?? [],
+              portion: 1,
+              baseCalories: row.calories,
+              baseMacros: { protein: row.protein, carbs: row.carbs, fat: row.fat },
+            };
+          });
 
-        set({ meals });
+          set({ meals });
+        } catch (err: unknown) {
+          const error = err as Error;
+          if (error.message?.includes('fetch') || !navigator.onLine) {
+            console.warn('Offline mode: Could not fetch meals, using persisted state.');
+          } else {
+            console.error('Error fetching meals:', error);
+          }
+        }
       },
     }),
     {
