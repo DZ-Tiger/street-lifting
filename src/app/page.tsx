@@ -6,7 +6,6 @@ import { AnimatePresence, motion } from 'framer-motion';
 import {
   useStore,
   getSessionTemplate,
-  progressionMatrix,
   ExerciseType,
   ExerciseLog,
   CompletedSession,
@@ -14,25 +13,23 @@ import {
 } from '@/store/useStore';
 import { useNutritionStore } from '@/store/useNutritionStore';
 import { calculateTargets, Gender, NutritionTargets } from '@/lib/nutrition';
-import { calculateAge, formatSeconds, useIsHydrated } from '@/lib/utils';
+import { calculateAge, useIsHydrated } from '@/lib/utils';
 import { useRouter } from 'next/navigation';
 import { supabase } from '@/lib/supabase';
 import { OnboardingWizard } from '@/components/OnboardingWizard';
 import { ProfileSettingsDialog } from '@/components/ProfileSettingsDialog';
 import { NutritionScreen } from '@/app/nutrition/scanner/page';
+import { WorkoutView } from '@/components/workout/WorkoutView';
+import ProgressionView from '@/components/ProgressionView';
 import { SKINS, SkinKey, SKIN_STORAGE_KEY, applySkin } from '@/lib/useSkin';
 import {
   Check,
-  ChevronLeft,
   ChevronRight,
   Clock,
   Dumbbell,
   Home,
   Loader2,
-  Minus,
-  Pause,
   Play,
-  Plus,
   Settings2 as SettingsIcon,
   TrendingUp,
   User,
@@ -77,56 +74,6 @@ const NN = ({
   >
     {children}
   </span>
-);
-
-/* ─────────────────────── Stepper ─────────────────────── */
-
-const STEPPER_BUTTON_CLASS =
-  'w-16 min-h-[44px] flex items-center justify-center transition active:opacity-60';
-
-const Stepper = ({
-  value,
-  onChange,
-  step = 1,
-  suffix,
-}: {
-  value: number;
-  onChange: (v: number) => void;
-  step?: number;
-  suffix?: string;
-}) => (
-  <div
-    className="flex items-stretch rounded-2xl overflow-hidden border"
-    style={{ borderColor: 'var(--border)', background: 'var(--surface)' }}
-  >
-    <button
-      type="button"
-      onClick={() => onChange(Math.max(0, Math.round((value - step) * 100) / 100))}
-      className={STEPPER_BUTTON_CLASS}
-      style={{ color: 'var(--fg)' }}
-      aria-label="Decrement"
-    >
-      <Minus size={24} strokeWidth={2} />
-    </button>
-    <div className="flex-1 flex items-baseline justify-center gap-1.5 py-4">
-      <NN
-        className="text-[44px] font-medium leading-none tracking-tight"
-        style={{ color: 'var(--fg)' }}
-      >
-        {value}
-      </NN>
-      {suffix && <NL className="text-[10px]">{suffix}</NL>}
-    </div>
-    <button
-      type="button"
-      onClick={() => onChange(Math.round((value + step) * 100) / 100)}
-      className={STEPPER_BUTTON_CLASS}
-      style={{ color: 'var(--fg)' }}
-      aria-label="Increment"
-    >
-      <Plus size={24} strokeWidth={2} />
-    </button>
-  </div>
 );
 
 /* ─────────────────────── SmallRing ─────────────────────── */
@@ -579,301 +526,6 @@ const HomeScreen = ({
   );
 };
 
-/* ─────────────────────── WorkoutScreen ─────────────────────── */
-
-interface WorkoutScreenProps {
-  template: ReturnType<typeof getSessionTemplate>;
-  currentWeek: number;
-  currentDay: number;
-  setCurrentWeek: (w: number) => void;
-  setCurrentDay: (d: number) => void;
-  onValidate: (lest: number, reps: number) => Promise<void>;
-  loading: boolean;
-}
-
-const REST_TARGET_SECONDS = 120;
-
-const WorkoutScreen = ({
-  template,
-  currentWeek,
-  currentDay,
-  setCurrentWeek,
-  setCurrentDay,
-  onValidate,
-  loading,
-}: WorkoutScreenProps) => {
-  const mainExercise = template.exercises.find((e) => e.isMain);
-  const initialLest = typeof mainExercise?.weight === 'number' ? mainExercise.weight : 0;
-  const initialReps = parseInt(mainExercise?.reps ?? '5', 10);
-
-  const [lestInput, setLestInput] = useState(initialLest);
-  const [repsInput, setRepsInput] = useState(initialReps);
-  const [isDone, setIsDone] = useState(false);
-  const [rest, setRest] = useState(0);
-  const [running, setRunning] = useState(false);
-  const [exIdx, setExIdx] = useState(0);
-  const [history, setHistory] = useState<{ set: number; reps: number; load: number }[]>([]);
-
-  useEffect(() => {
-    if (!running) return;
-    const id = setInterval(() => setRest((s) => s + 1), 1000);
-    return () => clearInterval(id);
-  }, [running]);
-
-  const exercise = template.exercises[exIdx];
-
-  const handleValidate = async () => {
-    await onValidate(lestInput, repsInput);
-    setIsDone(true);
-    setHistory((h) => [...h, { set: h.length + 1, reps: repsInput, load: lestInput }]);
-    setRest(0);
-    setRunning(true);
-  };
-
-  return (
-    <div className="flex flex-col h-full" style={{ background: 'var(--bg)', color: 'var(--fg)' }}>
-      <SHeader
-        title="Workouts"
-        right={
-          <div className="flex items-center gap-1 -mr-2">
-            <span
-              className="h-2 w-2 rounded-full animate-pulse"
-              style={{ background: 'var(--fg)' }}
-            />
-            <NN
-              className="text-[10px] uppercase tracking-[0.18em] pr-2"
-              style={{ color: 'var(--muted)' }}
-            >
-              REC
-            </NN>
-          </div>
-        }
-      />
-      <div className="flex-1 overflow-y-auto pb-32">
-        <div className="px-5 mb-4">
-          <div className="flex items-center justify-between mb-2">
-            <NN className="text-[11px]" style={{ color: 'var(--muted)' }}>
-              W{currentWeek} · D{currentDay}
-            </NN>
-            <div className="flex gap-1">
-              <button
-                type="button"
-                aria-label="Previous day"
-                onClick={() => setCurrentDay(Math.max(1, currentDay - 1))}
-                className="h-11 w-11 rounded-lg flex items-center justify-center border"
-                style={{ borderColor: 'var(--border)', color: 'var(--fg)' }}
-              >
-                <ChevronLeft size={16} />
-              </button>
-              <button
-                type="button"
-                aria-label="Next day"
-                onClick={() => setCurrentDay(Math.min(4, currentDay + 1))}
-                className="h-11 w-11 rounded-lg flex items-center justify-center border"
-                style={{ borderColor: 'var(--border)', color: 'var(--fg)' }}
-              >
-                <ChevronRight size={16} />
-              </button>
-            </div>
-          </div>
-          <div className="flex gap-1">
-            {progressionMatrix.slice(0, 9).map((step) => (
-              <button
-                key={step.week}
-                type="button"
-                aria-label={`Week ${step.week}`}
-                className="flex-1 h-1.5 rounded-full cursor-pointer"
-                style={
-                  currentWeek === step.week
-                    ? { background: 'var(--fg)' }
-                    : currentWeek > step.week
-                      ? { background: 'var(--ink-3)' }
-                      : { background: 'var(--surface-2)' }
-                }
-                onClick={() => setCurrentWeek(step.week)}
-              />
-            ))}
-          </div>
-          <NL className="block mt-2">{template.title}</NL>
-        </div>
-
-        <div className="px-5">
-          <div className="flex gap-2 overflow-x-auto pb-1 scrollbar-hide">
-            {template.exercises.map((e, i) => (
-              <button
-                key={e.name}
-                type="button"
-                onClick={() => setExIdx(i)}
-                className="shrink-0 px-3 h-11 rounded-full border transition"
-                style={
-                  i === exIdx
-                    ? {
-                        background: 'var(--fg)',
-                        color: 'var(--bg)',
-                        borderColor: 'var(--fg)',
-                      }
-                    : { borderColor: 'var(--border)', color: 'var(--muted)' }
-                }
-              >
-                <NN className="text-[11px] font-medium">{e.name}</NN>
-              </button>
-            ))}
-          </div>
-        </div>
-
-        <div className="px-5 mt-5">
-          <NL>
-            Exercise {exIdx + 1}/{template.exercises.length}
-          </NL>
-          <div className="mt-1 flex items-end justify-between">
-            <div>
-              <div className="text-[22px] font-medium leading-tight tracking-tight">
-                {exercise?.name}
-              </div>
-              <NN className="block mt-1 text-[11px]" style={{ color: 'var(--muted)' }}>
-                {exercise?.sets} × {exercise?.reps} ·{' '}
-                {typeof exercise?.weight === 'number' ? `+${exercise.weight} kg` : exercise?.weight}
-              </NN>
-            </div>
-          </div>
-        </div>
-
-        <div
-          className="mx-5 mt-5 border rounded-2xl p-5"
-          style={{ borderColor: 'var(--border)', background: 'var(--surface)' }}
-        >
-          <div className="flex items-center justify-between mb-3">
-            <NL>Rest</NL>
-            <NL>target 2:00</NL>
-          </div>
-          <div className="flex items-center justify-between gap-4">
-            <NN
-              className="text-[64px] font-medium tracking-tight leading-none"
-              style={{ color: 'var(--fg)' }}
-            >
-              {formatSeconds(rest)}
-            </NN>
-            <button
-              type="button"
-              aria-label={running ? 'Pause rest timer' : 'Start rest timer'}
-              onClick={() => setRunning((r) => !r)}
-              className="h-16 w-16 rounded-full flex items-center justify-center active:scale-95 shrink-0"
-              style={{ background: 'var(--fg)', color: 'var(--bg)' }}
-            >
-              {running ? <Pause size={22} /> : <Play size={22} />}
-            </button>
-          </div>
-          <div
-            className="mt-4 h-[3px] rounded-full overflow-hidden"
-            style={{ background: 'var(--surface-2)' }}
-          >
-            <div
-              className="h-full transition-[width] duration-300"
-              style={{
-                width: `${Math.min((rest / REST_TARGET_SECONDS) * 100, 100)}%`,
-                background: 'var(--fg)',
-              }}
-            />
-          </div>
-        </div>
-
-        <div className="px-5 mt-5 space-y-3">
-          <div>
-            <div className="flex items-center justify-between mb-2">
-              <NL>Reps</NL>
-              <NN className="text-[10px]" style={{ color: 'var(--muted)' }}>
-                target {exercise?.reps}
-              </NN>
-            </div>
-            <Stepper value={repsInput} onChange={setRepsInput} suffix="reps" />
-          </div>
-          <div>
-            <div className="flex items-center justify-between mb-2">
-              <NL>Added load</NL>
-              <NN className="text-[10px]" style={{ color: 'var(--muted)' }}>
-                step 2.5 kg
-              </NN>
-            </div>
-            <Stepper value={lestInput} onChange={setLestInput} step={2.5} suffix="kg" />
-          </div>
-        </div>
-
-        <div className="px-5 mt-5">
-          <button
-            type="button"
-            onClick={handleValidate}
-            disabled={isDone || loading}
-            className="w-full h-20 rounded-2xl flex items-center justify-center gap-3 active:scale-[0.99] transition disabled:opacity-50"
-            style={{ background: 'var(--fg)', color: 'var(--bg)' }}
-          >
-            {loading ? (
-              <Loader2 size={22} className="animate-spin" />
-            ) : (
-              <>
-                <Check size={22} strokeWidth={2.5} />
-                <span className="text-[14px] font-medium uppercase tracking-[0.22em]">Log set</span>
-              </>
-            )}
-          </button>
-        </div>
-
-        {history.length > 0 && (
-          <div className="px-5 mt-5">
-            <div className="flex items-center justify-between mb-2">
-              <NL>Logged sets</NL>
-              <NN className="text-[10px]" style={{ color: 'var(--muted)' }}>
-                {history.length}
-              </NN>
-            </div>
-            <div
-              className="border rounded-2xl overflow-hidden"
-              style={{ borderColor: 'var(--border)', background: 'var(--surface)' }}
-            >
-              {history.map((h, i) => (
-                <div
-                  key={i}
-                  className="px-4 py-3 flex items-center justify-between"
-                  style={{
-                    borderTop: i > 0 ? '1px solid var(--border)' : undefined,
-                  }}
-                >
-                  <div className="flex items-center gap-3">
-                    <div
-                      className="h-6 w-6 rounded-full flex items-center justify-center shrink-0"
-                      style={{ background: 'var(--fg)', color: 'var(--bg)' }}
-                    >
-                      <Check size={12} strokeWidth={2.5} />
-                    </div>
-                    <NN className="text-[12px] font-medium" style={{ color: 'var(--fg)' }}>
-                      Set {h.set}
-                    </NN>
-                  </div>
-                  <div className="flex items-baseline gap-4">
-                    <NN className="text-[14px] font-medium" style={{ color: 'var(--fg)' }}>
-                      {h.reps}
-                      <span className="text-[10px]" style={{ color: 'var(--muted)' }}>
-                        {' '}
-                        reps
-                      </span>
-                    </NN>
-                    <NN className="text-[14px] font-medium" style={{ color: 'var(--fg)' }}>
-                      +{h.load}
-                      <span className="text-[10px]" style={{ color: 'var(--muted)' }}>
-                        {' '}
-                        kg
-                      </span>
-                    </NN>
-                  </div>
-                </div>
-              ))}
-            </div>
-          </div>
-        )}
-      </div>
-    </div>
-  );
-};
-
 /* ─────────────────────── ProgressScreen ─────────────────────── */
 
 interface ProgressScreenProps {
@@ -1272,13 +924,11 @@ export default function App() {
 
   const {
     profile,
-    exerciseLogs,
     completedSessions,
     loading,
     avatarUrl,
     fetchProfile,
     fetchTrainingLogs,
-    updatePerformance,
     signOut,
   } = useStore();
 
@@ -1286,8 +936,8 @@ export default function App() {
 
   const isHydrated = useIsHydrated();
   const [currentView, setCurrentView] = useState<AppView>('home');
-  const [currentWeek, setCurrentWeek] = useState(1);
-  const [currentDay, setCurrentDay] = useState(1);
+  const [currentWeek] = useState(1);
+  const [currentDay] = useState(1);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [nutritionView, setNutritionView] = useState('dashboard');
 
@@ -1349,19 +999,6 @@ export default function App() {
     () => getSessionTemplate(currentWeek, currentDay, oneRMs, bodyWeight),
     [currentWeek, currentDay, oneRMs, bodyWeight]
   );
-
-  const handleValidateMain = async (lest: number, reps: number) => {
-    await updatePerformance(
-      template.mainExercise,
-      bodyWeight,
-      lest,
-      reps,
-      8,
-      [],
-      currentWeek,
-      currentDay
-    );
-  };
 
   const nutritionTargets = useMemo(
     () =>
@@ -1437,18 +1074,7 @@ export default function App() {
           />
         );
       case 'workout':
-        return (
-          <WorkoutScreen
-            key={`${currentWeek}-${currentDay}-${template.mainExercise}`}
-            template={template}
-            currentWeek={currentWeek}
-            currentDay={currentDay}
-            setCurrentWeek={setCurrentWeek}
-            setCurrentDay={setCurrentDay}
-            onValidate={handleValidateMain}
-            loading={loading}
-          />
-        );
+        return <WorkoutView />;
       case 'nutrition':
         return (
           <NutritionScreen
@@ -1459,13 +1085,7 @@ export default function App() {
           />
         );
       case 'progress':
-        return (
-          <ProgressScreen
-            exerciseLogs={exerciseLogs}
-            completedSessions={completedSessions}
-            oneRMs={oneRMs}
-          />
-        );
+        return <ProgressionView />;
       case 'profile':
         return (
           <ProfileScreen

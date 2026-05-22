@@ -24,7 +24,8 @@ create table public.completed_sessions (
   week_number integer not null,
   day_number integer not null,
   date timestamp with time zone default timezone('utc'::text, now()) not null,
-  total_volume real not null
+  total_volume real not null,
+  is_completed boolean default false
 );
 
 -- 4. Create Exercise Logs Table

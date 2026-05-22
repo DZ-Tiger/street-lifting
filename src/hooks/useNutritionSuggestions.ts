@@ -190,9 +190,17 @@ export function useNutritionSuggestions() {
           setSuggestions(final);
           setIsLoading(false);
         }
-      } catch (err) {
-        console.error('Error fetching nutrition suggestions:', err);
-        if (isMounted) setIsLoading(false);
+      } catch (err: unknown) {
+        const error = err as Error;
+        if (error.message?.includes('fetch') || !navigator.onLine) {
+          console.warn('Offline mode: Could not fetch suggestions, using empty state.');
+        } else {
+          console.error('Error fetching nutrition suggestions:', error);
+        }
+        if (isMounted) {
+          setSuggestions([]);
+          setIsLoading(false);
+        }
       }
     }
 
@@ -207,37 +215,37 @@ export function useNutritionSuggestions() {
       if (!profile?.user_id) return;
 
       try {
-        const { data, error } = await supabase
-          .from('nutrition_logs')
-          .insert({
-            user_id: profile.user_id,
-            meal_name: suggestion.mealName,
-            calories: suggestion.calories,
-            protein: suggestion.protein,
-            carbs: suggestion.carbs,
-            fat: suggestion.fat,
-            micros: [],
-          })
-          .select()
-          .single();
+        const mealId = crypto.randomUUID();
+        const mealData = {
+          id: mealId,
+          user_id: profile.user_id,
+          meal_name: suggestion.mealName,
+          calories: suggestion.calories,
+          protein: suggestion.protein,
+          carbs: suggestion.carbs,
+          fat: suggestion.fat,
+          micros: [],
+        };
+
+        const { error } = await dbService.perform('nutrition_logs', 'INSERT', mealData);
 
         if (error) throw error;
 
         // Update store to reflect the change in the UI immediately
-        const createdAt = new Date(data.created_at);
+        const date = new Date();
         const newMeal: HistoryItem = {
-          id: data.id,
-          time: createdAt.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' }),
-          timestamp: createdAt.getTime(),
-          mealName: data.meal_name,
-          calories: data.calories,
-          macros: { protein: data.protein, carbs: data.carbs, fat: data.fat },
+          id: mealId,
+          time: date.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' }),
+          timestamp: date.getTime(),
+          mealName: suggestion.mealName,
+          calories: suggestion.calories,
+          macros: { protein: suggestion.protein, carbs: suggestion.carbs, fat: suggestion.fat },
           micros: [],
           portion: 1,
-          baseCalories: data.calories,
-          baseMacros: { protein: data.protein, carbs: data.carbs, fat: data.fat },
+          baseCalories: suggestion.calories,
+          baseMacros: { protein: suggestion.protein, carbs: suggestion.carbs, fat: suggestion.fat },
         };
-        addMeal(newMeal);
+        addMeal(newMeal, profile.user_id);
 
         // Remove from local suggestions to update UI instantly
         setSuggestions((prev) => prev.filter((s) => s.mealName !== suggestion.mealName));

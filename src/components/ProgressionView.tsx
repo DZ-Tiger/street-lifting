@@ -4,11 +4,17 @@ import React, { useState, useMemo } from 'react';
 import { motion } from 'framer-motion';
 import { useStore } from '@/store/useStore';
 import { ExerciseType } from '@/lib/exercise';
-import { Card, CardContent } from '@/components/ui/card';
-import { Badge } from '@/components/ui/badge';
-import { Button } from '@/components/ui/button';
 import { calculateTrendline } from '@/lib/utils';
-import { Activity, Trophy, BarChart3, Flame, Lock, CalendarDays } from 'lucide-react';
+import {
+  Trophy,
+  BarChart3,
+  CalendarDays,
+  TrendingUp,
+  History,
+  ArrowUpRight,
+  Scale,
+  LucideIcon,
+} from 'lucide-react';
 import {
   LineChart,
   Line,
@@ -18,335 +24,468 @@ import {
   Tooltip,
   ResponsiveContainer,
 } from 'recharts';
-import { format, addDays, subMonths, isAfter, subDays } from 'date-fns';
+import { format, addDays, isAfter, subDays, eachDayOfInterval } from 'date-fns';
+import {
+  Dialog,
+  DialogContent,
+  DialogHeader,
+  DialogTitle,
+  DialogTrigger,
+} from '@/components/ui/dialog';
 
-interface ChartPoint {
-  date: string;
-  estimated1RM: number | null;
-  trend: number;
-  isProjection: boolean;
-}
+/* ─────────────────────── Constants ─────────────────────── */
 
-const EXERCISES: ExerciseType[] = ['Pull-up', 'Dips', 'Muscle-up', 'Squat'];
-const RECENT_MONTHS = 3;
-const PROJECTION_DAYS = 30;
-const MIN_LOGS_FOR_TREND = 3;
-const HEATMAP_DAYS = 84;
+const EXERCISES: ExerciseType[] = ['Muscle-up', 'Pull-up', 'Dips', 'Squat'];
+const CHART_PERIODS = [
+  { label: '1M', days: 30 },
+  { label: '3M', days: 90 },
+  { label: 'ALL', days: 9999 },
+];
+
+/* ─────────────────────── Components ─────────────────────── */
+
+const SectionHeader = ({
+  icon: Icon,
+  title,
+  subtitle,
+}: {
+  icon: LucideIcon;
+  title: string;
+  subtitle?: string;
+}) => (
+  <div className="flex flex-col gap-1.5 mb-6">
+    <div className="flex items-center gap-2.5">
+      <div
+        className="h-8 w-8 rounded-xl flex items-center justify-center shadow-sm border"
+        style={{ background: 'var(--surface)', borderColor: 'var(--border)' }}
+      >
+        <Icon size={16} style={{ color: 'var(--fg)' }} />
+      </div>
+      <h3
+        className="text-[12px] font-medium uppercase tracking-[0.24em]"
+        style={{ color: 'var(--muted)' }}
+      >
+        {title}
+      </h3>
+    </div>
+    {subtitle && (
+      <p className="text-[11px] ml-10" style={{ color: 'var(--muted)', opacity: 0.7 }}>
+        {subtitle}
+      </p>
+    )}
+  </div>
+);
 
 export default function ProgressionView() {
-  const { profile, exerciseLogs, completedSessions } = useStore();
+  const { exerciseLogs, completedSessions } = useStore();
   const [activeExercise, setActiveExercise] = useState<ExerciseType>('Muscle-up');
+  const [chartPeriod, setChartPeriod] = useState(90);
 
-  const filteredLogs = useMemo(() => {
-    const cutoff = subMonths(new Date(), RECENT_MONTHS);
-    return exerciseLogs
-      .filter(
-        (log) =>
-          log.exercise_name === activeExercise && log.date && isAfter(new Date(log.date), cutoff)
-      )
-      .sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime());
-  }, [exerciseLogs, activeExercise]);
+  /* ─────────────────────── 1. Consistency Score ─────────────────────── */
 
-  const chartData = useMemo<ChartPoint[]>(() => {
-    if (filteredLogs.length < 2) return [];
-
-    const startTime = new Date(filteredLogs[0].date).getTime();
-    const dataPoints = filteredLogs.map((log) => ({
-      x: (new Date(log.date).getTime() - startTime) / (1000 * 60 * 60 * 24),
-      y: log.calculated_1rm,
-      date: new Date(log.date),
-    }));
-
-    const trend = calculateTrendline(dataPoints.map((p) => ({ x: p.x, y: p.y })));
-    if (!trend) return [];
-
-    const chart: ChartPoint[] = dataPoints.map((p) => ({
-      date: format(p.date, 'dd MMM'),
-      estimated1RM: Math.round(p.y * 10) / 10,
-      trend: Math.round((trend.slope * p.x + trend.intercept) * 10) / 10,
-      isProjection: false,
-    }));
-
-    const lastPoint = dataPoints[dataPoints.length - 1];
-    const futureX = lastPoint.x + PROJECTION_DAYS;
-    const futureDate = addDays(lastPoint.date, PROJECTION_DAYS);
-    const projectedY = trend.slope * futureX + trend.intercept;
-
-    chart.push({
-      date: `${format(futureDate, 'dd MMM')} (Proj)`,
-      estimated1RM: null,
-      trend: Math.round(projectedY * 10) / 10,
-      isProjection: true,
+  const consistency = useMemo(() => {
+    const last30Days = eachDayOfInterval({
+      start: subDays(new Date(), 29),
+      end: new Date(),
     });
 
-    return chart;
-  }, [filteredLogs]);
+    const sessionDates = new Set(
+      completedSessions
+        .filter((s) => isAfter(new Date(s.date), subDays(new Date(), 31)))
+        .map((s) => format(new Date(s.date), 'yyyy-MM-dd'))
+    );
 
-  const kpis = useMemo(() => {
-    if (filteredLogs.length === 0) return null;
-    const lastLog = filteredLogs[filteredLogs.length - 1];
-    const bw = profile?.body_weight || 75;
-    const lastVolume = (bw + lastLog.added_weight) * lastLog.reps;
+    const activeDays = last30Days.filter((d) => sessionDates.has(format(d, 'yyyy-MM-dd'))).length;
+    const score = Math.round((activeDays / 12) * 100); // Assuming goal is 3 sessions/week -> 12 sessions/month
 
     return {
-      last1RM: lastLog.calculated_1rm,
-      lastVolume,
-      date: new Date(lastLog.date),
+      score: Math.min(score, 100),
+      count: activeDays,
     };
-  }, [filteredLogs, profile]);
+  }, [completedSessions]);
 
-  const prHistory = useMemo(() => {
-    const prs: typeof exerciseLogs = [];
-    let currentMax = 0;
+  /* ─────────────────────── 2. The Vault (PRs) ─────────────────────── */
 
-    const chronologicalLogs = [...exerciseLogs]
-      .filter((log) => log.exercise_name === activeExercise && log.date)
+  const vault = useMemo(() => {
+    return EXERCISES.map((ex) => {
+      const logs = exerciseLogs
+        .filter((l) => l.exercise_name === ex)
+        .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
+
+      const pr =
+        logs.length > 0
+          ? logs.reduce(
+              (max, curr) => (curr.calculated_1rm > max.calculated_1rm ? curr : max),
+              logs[0]
+            )
+          : null;
+
+      return {
+        name: ex,
+        current1RM: pr ? Math.round(pr.calculated_1rm * 10) / 10 : 0,
+        lastDate: pr ? pr.date : null,
+        history: logs,
+      };
+    });
+  }, [exerciseLogs]);
+
+  /* ─────────────────────── 3. Performance Graph ─────────────────────── */
+
+  const chartData = useMemo(() => {
+    const filtered = exerciseLogs
+      .filter(
+        (l) =>
+          l.exercise_name === activeExercise &&
+          isAfter(new Date(l.date), subDays(new Date(), chartPeriod))
+      )
       .sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime());
 
-    for (const log of chronologicalLogs) {
-      if (log.calculated_1rm > currentMax) {
-        currentMax = log.calculated_1rm;
-        prs.push(log);
+    if (filtered.length < 2) return [];
+
+    const result: {
+      date: string;
+      rawDate?: Date;
+      value?: number;
+      projection?: number;
+      isProjection?: boolean;
+    }[] = filtered.map((log) => ({
+      date: format(new Date(log.date), 'MMM dd'),
+      rawDate: new Date(log.date),
+      value: Math.round(log.calculated_1rm * 10) / 10,
+    }));
+
+    // Projection calculation (last 5 logs)
+    const recent = filtered.slice(-5);
+    if (recent.length >= 3) {
+      const firstDate = new Date(recent[0].date).getTime();
+      const points = recent.map((l) => ({
+        x: (new Date(l.date).getTime() - firstDate) / (1000 * 60 * 60 * 24),
+        y: l.calculated_1rm,
+      }));
+
+      const trend = calculateTrendline(points);
+      if (trend) {
+        const lastLog = recent[recent.length - 1];
+        const lastX = (new Date(lastLog.date).getTime() - firstDate) / (1000 * 60 * 60 * 24);
+
+        // Add 2 weeks projection
+        [7, 14].forEach((days) => {
+          const projX = lastX + days;
+          const projY = trend.slope * projX + trend.intercept;
+          result.push({
+            date: format(addDays(new Date(lastLog.date), days), 'MMM dd'),
+            projection: Math.round(projY * 10) / 10,
+            isProjection: true,
+          });
+        });
       }
     }
 
-    return prs.reverse().slice(0, 5);
-  }, [exerciseLogs, activeExercise]);
+    return result;
+  }, [exerciseLogs, activeExercise, chartPeriod]);
 
-  const hasEnoughData = filteredLogs.length >= MIN_LOGS_FOR_TREND;
+  /* ─────────────────────── 4. Activity Timeline ─────────────────────── */
+
+  const recentSessions = useMemo(() => {
+    return [...completedSessions]
+      .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime())
+      .slice(0, 5);
+  }, [completedSessions]);
 
   return (
     <motion.div
-      key="progression"
-      initial={{ opacity: 0, y: 10 }}
-      animate={{ opacity: 1, y: 0 }}
-      exit={{ opacity: 0, y: -10 }}
-      className="space-y-8"
+      initial={{ opacity: 0 }}
+      animate={{ opacity: 1 }}
+      className="h-full overflow-y-auto flex flex-col gap-12 pt-14 pb-40 scroll-smooth px-5"
     >
-      <div className="space-y-1 text-center py-2">
-        <h2 className="text-2xl font-black text-slate-900 uppercase italic">Progression</h2>
-        <p className="text-[10px] font-bold text-slate-400 uppercase tracking-widest">
-          Analyze your performance and projections
-        </p>
-      </div>
-
-      <div className="flex gap-2 overflow-x-auto pb-2 scrollbar-hide -mx-4 px-4">
-        {EXERCISES.map((ex) => (
-          <Button
-            key={ex}
-            variant={activeExercise === ex ? 'default' : 'outline'}
-            onClick={() => setActiveExercise(ex)}
-            className={`rounded-xl whitespace-nowrap text-xs font-black uppercase italic tracking-wider min-h-[44px] ${
-              activeExercise === ex
-                ? 'bg-blue-600 text-white border-none shadow-md shadow-blue-500/20'
-                : 'bg-white text-slate-500 border-slate-200'
-            }`}
+      {/* HERO: CONSISTENCY */}
+      <section className="pt-4">
+        <div className="flex flex-col gap-2 items-center text-center">
+          <span
+            className="text-[10px] font-medium uppercase tracking-[0.3em]"
+            style={{ color: 'var(--muted)' }}
           >
-            {ex}
-          </Button>
-        ))}
-      </div>
-
-      {kpis ? (
-        <div className="grid grid-cols-2 gap-4">
-          <Card className="bg-white border-slate-100 rounded-3xl shadow-sm">
-            <CardContent className="p-5">
-              <div className="flex items-center gap-2 mb-2">
-                <div className="w-6 h-6 bg-blue-50 rounded-lg flex items-center justify-center">
-                  <Activity className="w-3 h-3 text-blue-600" />
-                </div>
-                <span className="text-[9px] font-black uppercase text-slate-400 tracking-wider">
-                  Latest 1RM
-                </span>
-              </div>
-              <p className="text-2xl font-black text-slate-800 italic">
-                {Math.round(kpis.last1RM * 10) / 10}
-                <span className="text-xs font-bold text-slate-400 ml-1 not-italic">kg</span>
-              </p>
-            </CardContent>
-          </Card>
-
-          <Card className="bg-white border-slate-100 rounded-3xl shadow-sm">
-            <CardContent className="p-5">
-              <div className="flex items-center gap-2 mb-2">
-                <div className="w-6 h-6 bg-amber-50 rounded-lg flex items-center justify-center">
-                  <Flame className="w-3 h-3 text-amber-500 fill-current" />
-                </div>
-                <span className="text-[9px] font-black uppercase text-slate-400 tracking-wider">
-                  Set Volume
-                </span>
-              </div>
-              <p className="text-2xl font-black text-slate-800 italic">
-                {Math.round(kpis.lastVolume)}
-                <span className="text-xs font-bold text-slate-400 ml-1 not-italic">kg</span>
-              </p>
-            </CardContent>
-          </Card>
-        </div>
-      ) : (
-        <div className="bg-slate-100/50 border border-slate-200/50 border-dashed rounded-3xl p-6 text-center">
-          <p className="text-slate-400 text-xs font-bold uppercase tracking-widest italic">
-            No data yet
-          </p>
-        </div>
-      )}
-
-      <div className="space-y-4">
-        <h4 className="text-[10px] font-black uppercase text-slate-400 tracking-[0.2em] flex items-center gap-2 px-1">
-          <CalendarDays className="w-3 h-3 text-emerald-500" /> Consistency (12 weeks)
-        </h4>
-        <div className="bg-white border border-slate-100 p-5 rounded-[2rem] shadow-sm">
-          <div className="grid grid-rows-7 gap-1.5 grid-flow-col overflow-x-auto pb-2 scrollbar-hide">
-            {Array.from({ length: HEATMAP_DAYS }).map((_, i) => {
-              const d = subDays(new Date(), HEATMAP_DAYS - 1 - i);
-              const dateStr = format(d, 'yyyy-MM-dd');
-              const sessionDates = new Set(
-                completedSessions.map((s) => format(new Date(s.date), 'yyyy-MM-dd'))
-              );
-              const isActive = sessionDates.has(dateStr);
-              return (
-                <div
-                  key={dateStr}
-                  title={dateStr}
-                  className={`w-3.5 h-3.5 rounded-sm flex-shrink-0 transition-all ${isActive ? 'bg-emerald-500 shadow-sm shadow-emerald-500/40' : 'bg-slate-100'}`}
-                />
-              );
-            })}
+            Consistency Score
+          </span>
+          <div className="relative">
+            <h1
+              className="text-[84px] font-mono font-medium leading-none tracking-tighter"
+              style={{ color: 'var(--fg)' }}
+            >
+              {consistency.score}
+              <span className="text-[32px] ml-1 opacity-40">%</span>
+            </h1>
           </div>
-          <p className="text-[9px] font-bold text-slate-400 uppercase tracking-widest mt-2 text-center">
-            Don&apos;t break the chain
+          <p className="text-[11px] font-medium" style={{ color: 'var(--muted)' }}>
+            You completed <span style={{ color: 'var(--fg)' }}>{consistency.count} sessions</span> in
+            the last 30 days
           </p>
         </div>
-      </div>
+      </section>
 
-      <div className="space-y-4">
-        <h4 className="text-[10px] font-black uppercase text-slate-400 tracking-[0.2em] flex items-center gap-2 px-1">
-          <BarChart3 className="w-3 h-3 text-blue-600" /> Trend &amp; projection (3 months)
-        </h4>
+      {/* THE VAULT */}
+      <section>
+        <SectionHeader icon={Trophy} title="The Vault" subtitle="Your absolute records" />
+        <div className="grid grid-cols-2 gap-4">
+          {vault.map((item) => (
+            <Dialog key={item.name}>
+              <DialogTrigger
+                render={
+                  <button
+                    className="group rounded-3xl p-5 border flex flex-col gap-4 text-left transition-all active:scale-[0.97] hover:border-fg/20"
+                    style={{ background: 'var(--surface)', borderColor: 'var(--border)' }}
+                  >
+                    <div className="flex justify-between items-start">
+                      <span className="text-[9px] font-medium uppercase tracking-widest opacity-60">
+                        {item.name}
+                      </span>
+                      <ArrowUpRight
+                        size={14}
+                        className="opacity-0 group-hover:opacity-100 transition-opacity"
+                      />
+                    </div>
+                    <div className="flex flex-col gap-1">
+                      <div className="flex items-baseline gap-1">
+                        <span className="text-3xl font-mono font-medium">
+                          {item.current1RM || '—'}
+                        </span>
+                        <span
+                          className="text-[10px] font-medium uppercase"
+                          style={{ color: 'var(--muted)' }}
+                        >
+                          kg
+                        </span>
+                      </div>
+                      {item.lastDate && (
+                        <span className="text-[8px] font-medium uppercase tracking-widest opacity-40">
+                          {format(new Date(item.lastDate), 'MMM dd, yyyy')}
+                        </span>
+                      )}
+                    </div>
+                  </button>
+                }
+              />
+              <DialogContent
+                className="max-w-[90%] w-[400px] h-[80vh] flex flex-col p-0 overflow-hidden"
+                style={{ background: 'var(--bg)', borderColor: 'var(--border)' }}
+              >
+                <DialogHeader
+                  className="p-6 border-b"
+                  style={{ borderColor: 'var(--border)' }}
+                >
+                  <div className="flex items-center gap-3 mb-2">
+                    <div
+                      className="h-10 w-10 rounded-2xl flex items-center justify-center border"
+                      style={{ background: 'var(--surface)', borderColor: 'var(--border)' }}
+                    >
+                      <History size={18} />
+                    </div>
+                    <div>
+                      <DialogTitle className="text-xl font-medium tracking-tight">
+                        {item.name}
+                      </DialogTitle>
+                      <p className="text-[10px] font-medium uppercase tracking-widest opacity-60">
+                        Full Performance History
+                      </p>
+                    </div>
+                  </div>
+                </DialogHeader>
+                <div className="flex-1 overflow-y-auto p-6 space-y-4">
+                  {item.history.length > 0 ? (
+                    item.history.map((log, idx) => (
+                      <div
+                        key={idx}
+                        className="flex items-center justify-between py-3 border-b border-dashed"
+                        style={{ borderColor: 'var(--border)' }}
+                      >
+                        <div className="flex flex-col gap-1">
+                          <span className="text-[11px] font-medium uppercase tracking-widest">
+                            {format(new Date(log.date), 'MMMM dd, yyyy')}
+                          </span>
+                          <span className="text-[10px] opacity-60">
+                            {log.reps} reps · +{log.added_weight}kg
+                          </span>
+                        </div>
+                        <div className="text-right">
+                          <span className="text-lg font-mono font-medium">
+                            {Math.round(log.calculated_1rm * 10) / 10}
+                          </span>
+                          <span className="text-[9px] ml-1 uppercase opacity-60">kg</span>
+                        </div>
+                      </div>
+                    ))
+                  ) : (
+                    <div className="h-full flex flex-col items-center justify-center text-center opacity-40 gap-4">
+                      <Scale size={40} strokeWidth={1} />
+                      <p className="text-xs uppercase tracking-widest">No logs found</p>
+                    </div>
+                  )}
+                </div>
+              </DialogContent>
+            </Dialog>
+          ))}
+        </div>
+      </section>
 
-        <Card className="bg-white border-slate-100 rounded-[2rem] shadow-sm overflow-hidden relative">
-          {!hasEnoughData && (
-            <div className="absolute inset-0 z-10 bg-white/80 backdrop-blur-sm flex flex-col items-center justify-center p-6 text-center space-y-3">
-              <div className="w-12 h-12 bg-slate-100 rounded-full flex items-center justify-center">
-                <Lock className="w-5 h-5 text-slate-400" />
-              </div>
-              <p className="text-sm font-black text-slate-800 uppercase italic">
-                Unlock your projection
-              </p>
-              <p className="text-[10px] font-bold text-slate-500 uppercase tracking-widest leading-relaxed">
-                Keep training. We need at least 3 logged {activeExercise} sessions to draw a trend.
+      {/* PERFORMANCE GRAPH */}
+      <section>
+        <div className="flex items-end justify-between mb-6">
+          <SectionHeader icon={BarChart3} title="Performance" />
+          <div className="flex gap-1.5 mb-6">
+            {CHART_PERIODS.map((p) => (
+              <button
+                key={p.label}
+                onClick={() => setChartPeriod(p.days)}
+                className="h-8 px-3 rounded-xl text-[9px] font-medium uppercase tracking-widest border transition-all"
+                style={{
+                  background: chartPeriod === p.days ? 'var(--fg)' : 'var(--surface)',
+                  color: chartPeriod === p.days ? 'var(--bg)' : 'var(--muted)',
+                  borderColor: chartPeriod === p.days ? 'var(--fg)' : 'var(--border)',
+                }}
+              >
+                {p.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="flex gap-2 overflow-x-auto pb-4 scrollbar-hide -mx-5 px-5">
+          {EXERCISES.map((ex) => (
+            <button
+              key={ex}
+              onClick={() => setActiveExercise(ex)}
+              className="px-4 h-10 rounded-2xl text-[10px] font-medium uppercase tracking-widest border transition-all whitespace-nowrap"
+              style={{
+                background: activeExercise === ex ? 'var(--surface-2)' : 'transparent',
+                color: activeExercise === ex ? 'var(--fg)' : 'var(--muted)',
+                borderColor: activeExercise === ex ? 'var(--border)' : 'transparent',
+              }}
+            >
+              {ex}
+            </button>
+          ))}
+        </div>
+
+        <div
+          className="rounded-[2rem] p-6 border h-[340px] relative overflow-hidden mt-2"
+          style={{ borderColor: 'var(--border)', background: 'var(--surface)' }}
+        >
+          {chartData.length > 0 ? (
+            <ResponsiveContainer width="100%" height={280}>
+              <LineChart data={chartData} margin={{ top: 20, right: 10, left: -25, bottom: 0 }}>
+                <CartesianGrid
+                  strokeDasharray="6 6"
+                  vertical={false}
+                  stroke="var(--border)"
+                  opacity={0.4}
+                />
+                <XAxis
+                  dataKey="date"
+                  axisLine={false}
+                  tickLine={false}
+                  tick={{ fontSize: 9, fill: 'var(--muted)', fontWeight: 500 }}
+                  dy={10}
+                />
+                <YAxis
+                  axisLine={false}
+                  tickLine={false}
+                  tick={{ fontSize: 9, fill: 'var(--muted)', fontWeight: 500 }}
+                  domain={['dataMin - 5', 'dataMax + 5']}
+                />
+                <Tooltip
+                  contentStyle={{
+                    background: 'var(--fg)',
+                    border: 'none',
+                    borderRadius: '16px',
+                    boxShadow: '0 20px 40px rgba(0,0,0,0.3)',
+                    padding: '12px 16px',
+                  }}
+                  labelStyle={{
+                    color: 'var(--bg)',
+                    fontSize: '10px',
+                    fontWeight: 600,
+                    marginBottom: '6px',
+                    textTransform: 'uppercase',
+                    opacity: 0.6,
+                  }}
+                  itemStyle={{ color: 'var(--bg)', fontSize: '13px', fontWeight: 700, padding: 0 }}
+                />
+                <Line
+                  type="monotone"
+                  dataKey="value"
+                  name="1RM"
+                  stroke="var(--fg)"
+                  strokeWidth={3}
+                  dot={{ r: 4, fill: 'var(--bg)', stroke: 'var(--fg)', strokeWidth: 2 }}
+                  activeDot={{ r: 6, fill: 'var(--fg)', stroke: 'var(--bg)', strokeWidth: 3 }}
+                  connectNulls
+                />
+                <Line
+                  type="monotone"
+                  dataKey="projection"
+                  name="Forecast"
+                  stroke="var(--fg)"
+                  strokeWidth={2}
+                  strokeDasharray="4 4"
+                  opacity={0.3}
+                  dot={false}
+                  activeDot={false}
+                  connectNulls
+                />
+              </LineChart>
+            </ResponsiveContainer>
+          ) : (
+            <div className="absolute inset-0 flex flex-col items-center justify-center p-8 text-center gap-3 opacity-40">
+              <TrendingUp size={40} strokeWidth={1} />
+              <p className="text-[11px] font-medium uppercase tracking-widest leading-relaxed">
+                Log at least 3 sessions
+                <br />
+                to unlock performance tracking
               </p>
             </div>
           )}
+        </div>
+      </section>
 
-          <CardContent className="p-6 pt-8 pb-4">
-            <div className="h-64 w-full">
-              {chartData.length > 0 && (
-                <ResponsiveContainer width="100%" height="100%">
-                  <LineChart data={chartData} margin={{ top: 5, right: 10, left: -20, bottom: 0 }}>
-                    <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#f1f5f9" />
-                    <XAxis
-                      dataKey="date"
-                      axisLine={false}
-                      tickLine={false}
-                      tick={{ fontSize: 10, fill: '#94a3b8', fontWeight: 700 }}
-                      dy={10}
-                    />
-                    <YAxis
-                      axisLine={false}
-                      tickLine={false}
-                      tick={{ fontSize: 10, fill: '#94a3b8', fontWeight: 700 }}
-                      domain={['dataMin - 5', 'dataMax + 10']}
-                    />
-                    <Tooltip
-                      contentStyle={{
-                        borderRadius: '1rem',
-                        border: 'none',
-                        boxShadow:
-                          '0 10px 15px -3px rgb(0 0 0 / 0.1), 0 4px 6px -4px rgb(0 0 0 / 0.1)',
-                        fontWeight: 800,
-                        fontSize: '12px',
-                      }}
-                      labelStyle={{
-                        color: '#64748b',
-                        marginBottom: '4px',
-                        textTransform: 'uppercase',
-                        fontSize: '10px',
-                        letterSpacing: '0.1em',
-                      }}
-                    />
-                    <Line
-                      type="monotone"
-                      dataKey="trend"
-                      name="Trend"
-                      stroke="#cbd5e1"
-                      strokeWidth={2}
-                      strokeDasharray="5 5"
-                      dot={false}
-                      activeDot={false}
-                    />
-                    <Line
-                      type="monotone"
-                      dataKey="estimated1RM"
-                      name="Estimated 1RM"
-                      stroke="#2563eb"
-                      strokeWidth={3}
-                      dot={{ r: 4, strokeWidth: 2, fill: '#fff', stroke: '#2563eb' }}
-                      activeDot={{ r: 6, fill: '#2563eb', stroke: '#bfdbfe', strokeWidth: 4 }}
-                    />
-                  </LineChart>
-                </ResponsiveContainer>
+      {/* ACTIVITY TIMELINE */}
+      <section>
+        <SectionHeader icon={CalendarDays} title="Timeline" subtitle="Your recent activity" />
+        <div className="flex flex-col gap-4">
+          {recentSessions.map((s, i) => (
+            <div key={i} className="relative pl-8 pb-4 group">
+              {i !== recentSessions.length - 1 && (
+                <div
+                  className="absolute left-[7px] top-4 bottom-0 w-px border-l border-dashed"
+                  style={{ borderColor: 'var(--border)' }}
+                />
               )}
-            </div>
-          </CardContent>
-        </Card>
-      </div>
-
-      <div className="space-y-4 pb-4">
-        <h4 className="text-[10px] font-black uppercase text-slate-400 tracking-[0.2em] flex items-center gap-2 px-1">
-          <Trophy className="w-3 h-3 text-emerald-500" /> Personal records
-        </h4>
-
-        <div className="space-y-3">
-          {prHistory.length > 0 ? (
-            prHistory.map((pr, idx) => (
               <div
-                key={pr.id || idx}
-                className="bg-white border border-slate-100 rounded-2xl p-4 flex items-center justify-between shadow-sm relative overflow-hidden group hover:border-emerald-200 transition-colors"
-              >
-                {idx === 0 && <div className="absolute left-0 top-0 bottom-0 w-1 bg-emerald-500" />}
-                <div className="space-y-1 pl-2">
-                  <div className="flex items-center gap-2">
-                    <span className="font-black text-slate-900 uppercase italic text-xs">
-                      {pr.exercise_name}
-                    </span>
-                    {idx === 0 && (
-                      <Badge className="bg-emerald-50 text-emerald-600 border-none px-1.5 py-0 text-[8px] font-black uppercase tracking-widest">
-                        Current
-                      </Badge>
-                    )}
-                  </div>
-                  <div className="text-[10px] font-bold text-slate-400 uppercase tracking-widest">
-                    {format(new Date(pr.date), 'dd MMMM yyyy')}
-                  </div>
+                className="absolute left-0 top-1.5 h-3.5 w-3.5 rounded-full border-2"
+                style={{ background: 'var(--bg)', borderColor: 'var(--fg)' }}
+              />
+
+              <div className="flex flex-col gap-1">
+                <div className="flex justify-between items-baseline">
+                  <span className="text-[13px] font-medium tracking-tight">
+                    Week {s.week_number} · Day {s.day_number}
+                  </span>
+                  <span className="text-[9px] font-medium uppercase opacity-40 tracking-wider">
+                    {format(new Date(s.date), 'MMM dd')}
+                  </span>
                 </div>
-                <div className="text-right">
-                  <span className="text-lg font-black text-slate-800 italic">
-                    {Math.round(pr.calculated_1rm * 10) / 10}
-                    <span className="text-[10px] text-slate-400 ml-1">kg</span>
+                <div className="flex items-center gap-2">
+                  <span
+                    className="text-[10px] font-medium uppercase tracking-widest"
+                    style={{ color: 'var(--muted)' }}
+                  >
+                    {Math.round(s.total_volume).toLocaleString()}kg moved
                   </span>
                 </div>
               </div>
-            ))
-          ) : (
-            <div className="bg-slate-50 border border-slate-100 rounded-2xl p-4 text-center">
-              <p className="text-[10px] font-bold text-slate-400 uppercase tracking-widest italic">
-                Log your first sessions to see your records
-              </p>
             </div>
-          )}
+          ))}
         </div>
-      </div>
+      </section>
     </motion.div>
   );
 }
