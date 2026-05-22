@@ -217,8 +217,8 @@ export default function ProgressionView() {
             </h1>
           </div>
           <p className="text-[11px] font-medium" style={{ color: 'var(--muted)' }}>
-            You completed <span style={{ color: 'var(--fg)' }}>{consistency.count} sessions</span> in
-            the last 30 days
+            You completed <span style={{ color: 'var(--fg)' }}>{consistency.count} sessions</span>{' '}
+            in the last 30 days
           </p>
         </div>
       </section>
@@ -269,10 +269,7 @@ export default function ProgressionView() {
                 className="max-w-[90%] w-[400px] h-[80vh] flex flex-col p-0 overflow-hidden"
                 style={{ background: 'var(--bg)', borderColor: 'var(--border)' }}
               >
-                <DialogHeader
-                  className="p-6 border-b"
-                  style={{ borderColor: 'var(--border)' }}
-                >
+                <DialogHeader className="p-6 border-b" style={{ borderColor: 'var(--border)' }}>
                   <div className="flex items-center gap-3 mb-2">
                     <div
                       className="h-10 w-10 rounded-2xl flex items-center justify-center border"

@@ -2,6 +2,7 @@ import { useEffect, useState, useCallback } from 'react';
 import { supabase } from '@/lib/supabase';
 import { useStore } from '@/store/useStore';
 import { useNutritionStore, HistoryItem } from '@/store/useNutritionStore';
+import { dbService } from '@/lib/sync/dbService';
 import { toast } from 'sonner';
 
 export interface NutritionSuggestion {

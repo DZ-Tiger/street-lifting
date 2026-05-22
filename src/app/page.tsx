@@ -3,19 +3,11 @@
 import React, { useState, useMemo, useEffect, ReactNode } from 'react';
 import Image from 'next/image';
 import { AnimatePresence, motion } from 'framer-motion';
-import {
-  useStore,
-  getSessionTemplate,
-  ExerciseType,
-  ExerciseLog,
-  CompletedSession,
-  UserProfile,
-} from '@/store/useStore';
+import { useStore, getSessionTemplate, ExerciseType, UserProfile } from '@/store/useStore';
 import { useNutritionStore } from '@/store/useNutritionStore';
-import { calculateTargets, Gender, NutritionTargets } from '@/lib/nutrition';
+import { calculateTargets, NutritionTargets } from '@/lib/nutrition';
 import { calculateAge, useIsHydrated } from '@/lib/utils';
 import { useRouter } from 'next/navigation';
-import { supabase } from '@/lib/supabase';
 import { OnboardingWizard } from '@/components/OnboardingWizard';
 import { ProfileSettingsDialog } from '@/components/ProfileSettingsDialog';
 import { NutritionScreen } from '@/app/nutrition/scanner/page';
@@ -34,6 +26,7 @@ import {
   TrendingUp,
   User,
   Utensils,
+  LucideIcon,
 } from 'lucide-react';
 
 /* ─────────────────────── Micro-components ─────────────────────── */
@@ -76,6 +69,21 @@ const NN = ({
   </span>
 );
 
+const SHeader = ({ title, right }: { title: string; right?: ReactNode }) => (
+  <div
+    className="flex items-center justify-between px-5 pt-3 pb-4 shrink-0"
+    style={{ background: 'var(--bg)' }}
+  >
+    <div
+      className="text-[11px] font-medium uppercase tracking-[0.28em]"
+      style={{ color: 'var(--fg)' }}
+    >
+      {title}
+    </div>
+    {right ?? <div className="h-11 w-11" />}
+  </div>
+);
+
 /* ─────────────────────── SmallRing ─────────────────────── */
 
 const SmallRing = ({ pct }: { pct: number }) => {
@@ -101,178 +109,63 @@ const SmallRing = ({ pct }: { pct: number }) => {
   );
 };
 
-/* ─────────────────────── SparkLine ─────────────────────── */
-
-const SparkLine = ({ data, height = 90 }: { data: number[]; height?: number }) => {
-  if (data.length < 2) return null;
-  const min = Math.min(...data);
-  const max = Math.max(...data);
-  const w = 320;
-  const padX = 8;
-  const xs = data.map((_, i) => padX + (i * (w - padX * 2)) / (data.length - 1));
-  const ys = data.map((v) => height - 8 - ((v - min) / (max - min || 1)) * (height - 16));
-  const d = data.map((_, i) => `${i === 0 ? 'M' : 'L'}${xs[i]},${ys[i]}`).join(' ');
-  const area = `${d} L${xs[xs.length - 1]},${height} L${xs[0]},${height} Z`;
-  return (
-    <svg viewBox={`0 0 ${w} ${height}`} className="w-full block">
-      <defs>
-        <linearGradient id="spark-grad" x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0%" stopColor="var(--fg)" stopOpacity="0.12" />
-          <stop offset="100%" stopColor="var(--fg)" stopOpacity="0" />
-        </linearGradient>
-      </defs>
-      {[0.25, 0.5, 0.75].map((p) => (
-        <line
-          key={p}
-          x1={padX}
-          x2={w - padX}
-          y1={height * p}
-          y2={height * p}
-          stroke="var(--border)"
-          strokeDasharray="1 4"
-        />
-      ))}
-      <path d={area} fill="url(#spark-grad)" />
-      <path d={d} stroke="var(--fg)" fill="none" strokeWidth="1.5" strokeLinecap="round" />
-      {xs.map((x, i) => (
-        <circle
-          key={i}
-          cx={x}
-          cy={ys[i]}
-          r={i === data.length - 1 ? 3 : 1.5}
-          fill={i === data.length - 1 ? 'var(--fg)' : 'var(--muted)'}
-        />
-      ))}
-    </svg>
-  );
-};
-
-/* ─────────────────────── Heatmap ─────────────────────── */
-
-const Heatmap = ({ sessionDates }: { sessionDates: string[] }) => {
-  const today = new Date();
-  const days = Array.from({ length: 12 * 7 }).map((_, i) => {
-    const date = new Date(today);
-    date.setDate(today.getDate() - (12 * 7 - 1 - i));
-    const dateStr = date.toISOString().split('T')[0];
-    const count = sessionDates.filter((d) => d.startsWith(dateStr)).length;
-    return count === 0 ? 0 : count >= 3 ? 3 : count >= 2 ? 2 : 1;
-  });
-  const cell = (level: number) =>
-    level === 0
-      ? 'bg-[var(--surface-2)]'
-      : level === 1
-        ? 'bg-[var(--ink-3)]'
-        : level === 2
-          ? 'bg-[var(--ink-2)]'
-          : 'bg-[var(--fg)]';
-  return (
-    <div>
-      <div className="grid grid-rows-7 grid-flow-col gap-1">
-        {days.map((d, i) => (
-          <div key={i} className={`h-3 w-3 rounded-[3px] ${cell(d)}`} />
-        ))}
-      </div>
-      <div className="mt-2 flex items-center justify-between">
-        <NN className="text-[9px]" style={{ color: 'var(--muted)' }}>
-          12 weeks
-        </NN>
-        <div className="flex items-center gap-1">
-          <NL className="text-[8px]">less</NL>
-          {[0, 1, 2, 3].map((level) => (
-            <div key={level} className={`h-2 w-2 rounded-sm ${cell(level)}`} />
-          ))}
-          <NL className="text-[8px]">more</NL>
-        </div>
-      </div>
-    </div>
-  );
-};
-
-/* ─────────────────────── SHeader ─────────────────────── */
-
-const SHeader = ({ title, right }: { title: string; right?: ReactNode }) => (
-  <div
-    className="flex items-center justify-between px-5 pt-3 pb-4 shrink-0"
-    style={{ background: 'var(--bg)' }}
-  >
-    <div
-      className="text-[11px] font-medium uppercase tracking-[0.28em]"
-      style={{ color: 'var(--fg)' }}
-    >
-      {title}
-    </div>
-    {right ?? <div className="h-11 w-11" />}
-  </div>
-);
-
 /* ─────────────────────── Bottom Nav ─────────────────────── */
 
 type AppView = 'home' | 'workout' | 'nutrition' | 'progress' | 'profile';
 
-const NAV_ITEMS: {
-  k: AppView;
-  label: string;
-  Icon: React.FC<{ size?: number; strokeWidth?: number }>;
-}[] = [
-  { k: 'home', label: 'Home', Icon: Home },
-  { k: 'workout', label: 'Workouts', Icon: Dumbbell },
-  { k: 'nutrition', label: 'Nutrition', Icon: Utensils },
-  { k: 'progress', label: 'Progress', Icon: TrendingUp },
-  { k: 'profile', label: 'Profile', Icon: User },
-];
+const BottomNav = ({ active, onNav }: { active: AppView; onNav: (v: AppView) => void }) => {
+  const items: { k: AppView; l: string; i: LucideIcon }[] = [
+    { k: 'home', l: 'Home', i: Home },
+    { k: 'workout', l: 'Work', i: Dumbbell },
+    { k: 'nutrition', l: 'Eat', i: Utensils },
+    { k: 'progress', l: 'Stat', i: TrendingUp },
+    { k: 'profile', l: 'User', i: User },
+  ];
 
-const BottomNav = ({ active, onNav }: { active: AppView; onNav: (v: AppView) => void }) => (
-  <div
-    className="absolute left-0 right-0 bottom-0 px-3 pt-2 z-30 pointer-events-none"
-    style={{ paddingBottom: 'calc(var(--safe-bottom) + 0.75rem)' }}
-  >
+  return (
     <div
-      className="pointer-events-auto rounded-2xl flex items-stretch px-1.5 py-1.5 border"
-      style={{
-        background: 'var(--bg)',
-        borderColor: 'var(--border)',
-      }}
+      className="fixed bottom-0 left-0 right-0 z-50 flex justify-center pointer-events-none"
+      style={{ paddingBottom: 'calc(var(--safe-bottom) + 1.25rem)' }}
     >
-      {NAV_ITEMS.map(({ k, label, Icon }) => {
-        const isActive = active === k;
-        return (
-          <button
-            key={k}
-            type="button"
-            onClick={() => onNav(k)}
-            className="flex-1 flex flex-col items-center justify-center gap-0.5 py-1.5 rounded-xl transition min-h-[44px]"
-            aria-label={label}
-          >
-            <div
-              className="h-7 w-7 rounded-lg flex items-center justify-center transition"
-              style={
-                isActive
-                  ? { background: 'var(--fg)', color: 'var(--bg)' }
-                  : { color: 'var(--muted)' }
-              }
-            >
-              <Icon size={15} strokeWidth={1.75} />
-            </div>
-            <span
-              className="text-[8.5px] uppercase tracking-[0.16em] font-medium"
+      <nav
+        className="flex items-center gap-1 p-1 rounded-[2rem] border shadow-2xl pointer-events-auto backdrop-blur-xl"
+        style={{
+          background: 'rgba(var(--bg-rgb, 255,255,255), 0.8)',
+          borderColor: 'var(--border)',
+        }}
+      >
+        {items.map((item) => {
+          const isActive = active === item.k;
+          return (
+            <button
+              key={item.k}
+              onClick={() => onNav(item.k)}
+              className="relative flex items-center justify-center h-12 w-12 rounded-full transition-all active:scale-90"
               style={{ color: isActive ? 'var(--fg)' : 'var(--muted)' }}
+              aria-label={item.l}
             >
-              {label}
-            </span>
-          </button>
-        );
-      })}
+              {isActive && (
+                <motion.div
+                  layoutId="nav-pill"
+                  className="absolute inset-0 rounded-full shadow-sm border"
+                  style={{ background: 'var(--surface)', borderColor: 'var(--border)' }}
+                  transition={{ type: 'spring', bounce: 0.2, duration: 0.6 }}
+                />
+              )}
+              <item.i size={20} strokeWidth={isActive ? 2.5 : 2} className="relative z-10" />
+            </button>
+          );
+        })}
+      </nav>
     </div>
-  </div>
-);
+  );
+};
 
-/* ─────────────────────── HomeScreen ─────────────────────── */
+/* ─────────────────────── Home Screen ─────────────────────── */
 
-interface HomeScreenProps {
+interface HomeProps {
+  profile: UserProfile | null;
   onNav: (v: AppView) => void;
-  profileGender: Gender | undefined;
-  displayName?: string;
   completedSessionDates: string[];
   template: ReturnType<typeof getSessionTemplate>;
   nutritionTotals: { calories: number; protein: number; carbs: number; fat: number };
@@ -283,16 +176,18 @@ interface HomeScreenProps {
 const DAY_LETTERS = ['S', 'M', 'T', 'W', 'T', 'F', 'S'];
 
 const HomeScreen = ({
+  profile,
   onNav,
-  profileGender,
-  displayName,
   completedSessionDates,
   template,
   nutritionTotals,
   nutritionTargets,
   currentWeek,
-}: HomeScreenProps) => {
+}: HomeProps) => {
   const today = new Date();
+  const greetingName =
+    profile?.display_name || (profile?.gender === 'female' ? 'Athlete' : 'Champion');
+  const remaining = Math.max(0, nutritionTargets.targetCalories - nutritionTotals.calories);
 
   const last7 = Array.from({ length: 7 }).map((_, i) => {
     const date = new Date(today);
@@ -302,40 +197,32 @@ const HomeScreen = ({
     return { day: DAY_LETTERS[date.getDay()], done };
   });
 
-  const remaining = Math.max(0, nutritionTargets.targetCalories - nutritionTotals.calories);
-  const greetingName = displayName || (profileGender === 'female' ? 'Athlete' : 'Champion');
-
   return (
     <div className="flex flex-col h-full" style={{ background: 'var(--bg)', color: 'var(--fg)' }}>
       <SHeader
-        title="Home"
+        title="Dashboard"
         right={
-          <button
-            type="button"
-            aria-label="Time"
-            className="h-11 w-11 -mr-2 flex items-center justify-center rounded-full"
-            style={{ color: 'var(--fg)' }}
+          <div
+            className="flex items-center gap-2 px-2.5 py-1 rounded-full border"
+            style={{ borderColor: 'var(--border)' }}
           >
-            <Clock size={18} strokeWidth={1.5} />
-          </button>
+            <span
+              className="h-1.5 w-1.5 rounded-full animate-pulse"
+              style={{ background: 'var(--fg)' }}
+            />
+            <NL className="text-[8px] tracking-[0.22em]">LIVE</NL>
+          </div>
         }
       />
-      <div className="flex-1 overflow-y-auto pb-32">
-        <div className="px-5 mb-5">
-          <NL>
-            {today.toLocaleDateString('en-US', {
-              weekday: 'long',
-              day: 'numeric',
-              month: 'long',
-            })}
-          </NL>
-          <div className="mt-1 text-[28px] font-medium leading-[1.05] tracking-tight">
-            Hi, {greetingName}.
-          </div>
+
+      <div className="flex-1 overflow-y-auto pb-32 pt-2">
+        <div className="px-5 mb-8">
+          <NL className="block mb-2">Welcome back</NL>
+          <h2 className="text-[28px] font-medium leading-none tracking-tight">{greetingName}</h2>
         </div>
 
         <div
-          className="mx-5 mb-5 border rounded-2xl p-4"
+          className="mx-5 mb-8 border rounded-2xl p-4"
           style={{ borderColor: 'var(--border)', background: 'var(--surface)' }}
         >
           <div className="flex items-center justify-between mb-3">
@@ -364,7 +251,7 @@ const HomeScreen = ({
         <button
           type="button"
           onClick={() => onNav('workout')}
-          className="block w-full text-left px-5 mb-5"
+          className="block w-full text-left px-5 mb-8"
         >
           <div className="mb-2 flex items-center justify-between">
             <NL>Today&apos;s session</NL>
@@ -373,12 +260,12 @@ const HomeScreen = ({
             </NN>
           </div>
           <div
-            className="border rounded-2xl p-4 transition hover:opacity-80"
+            className="border rounded-3xl p-6 transition hover:opacity-80 relative overflow-hidden"
             style={{ borderColor: 'var(--border)', background: 'var(--surface)' }}
           >
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between relative z-10">
               <div>
-                <div className="text-[18px] font-medium leading-tight">{template.title}</div>
+                <div className="text-[22px] font-medium leading-tight">{template.title}</div>
                 <NN className="block mt-1 text-[11px]" style={{ color: 'var(--muted)' }}>
                   {template.mainExercise} · {template.exercises.length} lifts
                 </NN>
@@ -390,33 +277,20 @@ const HomeScreen = ({
                 <Play size={18} strokeWidth={1.75} />
               </div>
             </div>
-            <div className="mt-4 grid grid-cols-4 gap-2">
-              {template.exercises.slice(0, 4).map((e) => (
-                <div
-                  key={e.name}
-                  className="text-center px-2 py-2 rounded-lg border"
-                  style={{ borderColor: 'var(--border)' }}
-                >
-                  <NN className="block text-[10px] font-medium" style={{ color: 'var(--fg)' }}>
-                    {e.name.split(' ')[0]}
-                  </NN>
-                </div>
-              ))}
-            </div>
           </div>
         </button>
 
         <button
           type="button"
           onClick={() => onNav('nutrition')}
-          className="block w-full text-left px-5 mb-5"
+          className="block w-full text-left px-5 mb-8"
         >
           <div className="mb-2 flex items-center justify-between">
             <NL>Nutrition</NL>
             <ChevronRight size={14} style={{ color: 'var(--muted)' }} />
           </div>
           <div
-            className="border rounded-2xl p-4 flex items-center gap-4"
+            className="border rounded-3xl p-6 flex items-center gap-6"
             style={{ borderColor: 'var(--border)', background: 'var(--surface)' }}
           >
             <SmallRing
@@ -428,7 +302,7 @@ const HomeScreen = ({
             />
             <div className="flex-1 min-w-0">
               <div className="flex items-baseline gap-1.5">
-                <NN className="text-[22px] font-medium leading-none" style={{ color: 'var(--fg)' }}>
+                <NN className="text-[24px] font-medium leading-none" style={{ color: 'var(--fg)' }}>
                   {nutritionTotals.calories.toLocaleString('en-US')}
                 </NN>
                 <NN className="text-[10px]" style={{ color: 'var(--muted)' }}>
@@ -438,7 +312,7 @@ const HomeScreen = ({
               <NN className="block mt-1 text-[10px]" style={{ color: 'var(--muted)' }}>
                 {remaining} remaining
               </NN>
-              <div className="mt-2 flex gap-1.5">
+              <div className="mt-3 flex gap-2">
                 {[
                   {
                     l: 'P',
@@ -467,11 +341,11 @@ const HomeScreen = ({
                         style={{ background: 'var(--surface-2)' }}
                       >
                         <div
-                          className="h-full transition-all duration-500"
+                          className="h-full transition-all duration-700"
                           style={{ width: `${Math.min(pct, 100)}%`, background: m.shade }}
                         />
                       </div>
-                      <NN className="block mt-1 text-[9px]" style={{ color: 'var(--muted)' }}>
+                      <NN className="block mt-1.5 text-[9px]" style={{ color: 'var(--muted)' }}>
                         {m.l} {m.v}g
                       </NN>
                     </div>
@@ -482,244 +356,58 @@ const HomeScreen = ({
           </div>
         </button>
 
-        <div className="px-5">
-          <div className="mb-2 flex items-center justify-between">
-            <NL>9-week cycle</NL>
-            <NN className="text-[10px]" style={{ color: 'var(--muted)' }}>
-              {Math.round((currentWeek / 9) * 100)}%
-            </NN>
-          </div>
+        <div className="px-5 mb-8">
           <div
-            className="border rounded-2xl p-4"
-            style={{ borderColor: 'var(--border)', background: 'var(--surface)' }}
+            className="rounded-[2rem] p-6 border shadow-sm relative overflow-hidden"
+            style={{ background: 'var(--surface)', borderColor: 'var(--border)' }}
           >
-            <div className="flex gap-1">
-              {Array.from({ length: 9 }).map((_, i) => (
-                <div
-                  key={i}
-                  className="flex-1 h-7 rounded-md border"
-                  style={
-                    i < currentWeek - 1
-                      ? { background: 'var(--fg)', borderColor: 'var(--fg)' }
-                      : i === currentWeek - 1
-                        ? { borderColor: 'var(--fg)' }
-                        : { borderColor: 'var(--border)' }
-                  }
-                />
-              ))}
-            </div>
-            <div className="mt-3 flex justify-between">
-              <NN className="text-[9px]" style={{ color: 'var(--muted)' }}>
-                Week 1
-              </NN>
-              <NN className="text-[9px]" style={{ color: 'var(--muted)' }}>
-                Peak week 7
-              </NN>
-              <NN className="text-[9px]" style={{ color: 'var(--muted)' }}>
-                Test week 9
-              </NN>
-            </div>
-          </div>
-        </div>
-      </div>
-    </div>
-  );
-};
-
-/* ─────────────────────── ProgressScreen ─────────────────────── */
-
-interface ProgressScreenProps {
-  exerciseLogs: ExerciseLog[];
-  completedSessions: CompletedSession[];
-  oneRMs: Record<ExerciseType, number>;
-}
-
-type LiftKey = 'pullup' | 'dips' | 'squat';
-
-const LIFT_MAP: Record<LiftKey, ExerciseType> = {
-  pullup: 'Pull-up',
-  dips: 'Dips',
-  squat: 'Squat',
-};
-
-const LIFT_OPTIONS: { k: LiftKey; l: string }[] = [
-  { k: 'pullup', l: 'Pull-up' },
-  { k: 'dips', l: 'Dips' },
-  { k: 'squat', l: 'Squat' },
-];
-
-const ProgressScreen = ({ exerciseLogs, completedSessions, oneRMs }: ProgressScreenProps) => {
-  const [lift, setLift] = useState<LiftKey>('pullup');
-
-  const sparkData = useMemo(() => {
-    const key = LIFT_MAP[lift];
-    const filtered = exerciseLogs
-      .filter((l) => l.exercise_name === key)
-      .sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime())
-      .slice(-12)
-      .map((l) => Math.round(l.calculated_1rm * 10) / 10);
-    if (filtered.length >= 2) return filtered;
-    const base = oneRMs[key] || 0;
-    return base > 0 ? [base * 0.9, base] : [0, 1];
-  }, [lift, exerciseLogs, oneRMs]);
-
-  const last1RM = sparkData[sparkData.length - 1];
-  const gain = sparkData.length >= 2 ? last1RM - sparkData[0] : 0;
-
-  const totalVolume = useMemo(
-    () => exerciseLogs.reduce((acc, l) => acc + l.total_weight * l.reps, 0) / 1000,
-    [exerciseLogs]
-  );
-
-  const recentPRs = useMemo(
-    () =>
-      exerciseLogs
-        .filter((l) => l.is_pr)
-        .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime())
-        .slice(0, 4),
-    [exerciseLogs]
-  );
-
-  const sessionDates = completedSessions.map((s) => s.date);
-
-  return (
-    <div className="flex flex-col h-full" style={{ background: 'var(--bg)', color: 'var(--fg)' }}>
-      <SHeader title="Progress" />
-      <div className="flex-1 overflow-y-auto pb-32">
-        <div
-          className="mx-5 mb-5 grid grid-cols-3 border rounded-2xl overflow-hidden"
-          style={{ borderColor: 'var(--border)', background: 'var(--surface)' }}
-        >
-          {[
-            { label: 'Volume', value: totalVolume.toFixed(1), unit: 't', sub: 'total' },
-            {
-              label: 'Sessions',
-              value: String(completedSessions.length),
-              unit: '',
-              sub: 'all-time',
-            },
-            {
-              label: 'PRs',
-              value: String(recentPRs.length),
-              unit: '',
-              sub: 'recent',
-            },
-          ].map((s, i) => (
-            <div
-              key={s.label}
-              className="px-3 py-3 text-center"
-              style={i > 0 ? { borderLeft: '1px solid var(--border)' } : undefined}
-            >
-              <div className="flex items-baseline justify-center gap-1">
-                <NN className="text-[20px] font-medium leading-none" style={{ color: 'var(--fg)' }}>
-                  {s.value}
-                </NN>
-                {s.unit && <NL className="text-[9px]">{s.unit}</NL>}
+            <div className="flex justify-between items-start mb-10">
+              <div className="flex flex-col gap-1">
+                <NL>Cycle Progression</NL>
+                <div className="text-[20px] font-medium">Week {currentWeek} · Phase 1</div>
               </div>
-              <div className="mt-1.5">
-                <NL className="text-[8px] tracking-[0.22em]">{s.label}</NL>
-              </div>
-              <NN className="block mt-0.5 text-[9px]" style={{ color: 'var(--muted)' }}>
-                {s.sub}
-              </NN>
-            </div>
-          ))}
-        </div>
-
-        <div
-          className="mx-5 mb-5 border rounded-2xl p-5"
-          style={{ borderColor: 'var(--border)', background: 'var(--surface)' }}
-        >
-          <div className="flex items-center justify-between mb-1">
-            <NL>Estimated 1RM · 12 wks</NL>
-            <NN className="text-[10px]" style={{ color: 'var(--muted)' }}>
-              {gain >= 0 ? '+' : ''}
-              {gain.toFixed(1)} kg
-            </NN>
-          </div>
-          <div className="flex items-baseline gap-2 mb-3">
-            <NN
-              className="text-[36px] font-medium tracking-tight leading-none"
-              style={{ color: 'var(--fg)' }}
-            >
-              {last1RM}
-            </NN>
-            <NL>kg</NL>
-          </div>
-          <SparkLine data={sparkData} />
-          <div
-            className="mt-3 flex gap-1 border rounded-xl p-1"
-            style={{ borderColor: 'var(--border)' }}
-          >
-            {LIFT_OPTIONS.map((o) => (
-              <button
-                key={o.k}
-                type="button"
-                onClick={() => setLift(o.k)}
-                className="flex-1 min-h-[44px] rounded-lg text-[11px] font-medium transition"
-                style={
-                  lift === o.k
-                    ? { background: 'var(--fg)', color: 'var(--bg)' }
-                    : { color: 'var(--muted)' }
-                }
+              <div
+                className="h-10 w-10 rounded-2xl border flex items-center justify-center"
+                style={{ borderColor: 'var(--border)' }}
               >
-                {o.l}
-              </button>
-            ))}
-          </div>
-        </div>
-
-        <div
-          className="mx-5 mb-5 border rounded-2xl p-5"
-          style={{ borderColor: 'var(--border)', background: 'var(--surface)' }}
-        >
-          <div className="flex items-center justify-between mb-3">
-            <NL>Consistency</NL>
-            <NN className="text-[10px]" style={{ color: 'var(--muted)' }}>
-              {completedSessions.length} sessions
-            </NN>
-          </div>
-          <Heatmap sessionDates={sessionDates} />
-        </div>
-
-        {recentPRs.length > 0 && (
-          <div className="mx-5 mb-5">
-            <div className="flex items-center justify-between mb-2">
-              <NL>Recent records</NL>
+                <Clock size={18} style={{ color: 'var(--muted)' }} />
+              </div>
             </div>
-            <div
-              className="border rounded-2xl overflow-hidden"
-              style={{ borderColor: 'var(--border)', background: 'var(--surface)' }}
-            >
-              {recentPRs.map((r, i) => (
-                <div
-                  key={r.id || i}
-                  className="px-4 py-3 flex items-center justify-between"
-                  style={{
-                    borderTop: i > 0 ? '1px solid var(--border)' : undefined,
-                  }}
-                >
-                  <div>
-                    <NN className="block text-[13px] font-medium" style={{ color: 'var(--fg)' }}>
-                      {r.exercise_name}
-                    </NN>
-                    <NN className="block mt-0.5 text-[10px]" style={{ color: 'var(--muted)' }}>
-                      {r.date
-                        ? new Date(r.date).toLocaleDateString('en-US', {
-                            day: 'numeric',
-                            month: 'short',
-                          })
-                        : ''}
-                    </NN>
-                  </div>
-                  <NN className="text-[16px] font-medium" style={{ color: 'var(--fg)' }}>
-                    {Math.round(r.calculated_1rm * 10) / 10} kg
-                  </NN>
-                </div>
-              ))}
+
+            <div className="space-y-4">
+              <div className="flex justify-between items-end">
+                <NL className="text-[9px]">Program coverage</NL>
+                <NN className="text-[11px] font-medium">{Math.round((currentWeek / 9) * 100)}%</NN>
+              </div>
+              <div className="flex gap-1">
+                {Array.from({ length: 9 }).map((_, i) => (
+                  <div
+                    key={i}
+                    className="flex-1 h-7 rounded-md border"
+                    style={
+                      i < currentWeek - 1
+                        ? { background: 'var(--fg)', borderColor: 'var(--fg)' }
+                        : i === currentWeek - 1
+                          ? { borderColor: 'var(--fg)' }
+                          : { borderColor: 'var(--border)' }
+                    }
+                  />
+                ))}
+              </div>
+              <div className="mt-3 flex justify-between">
+                <NN className="text-[9px]" style={{ color: 'var(--muted)' }}>
+                  Week 1
+                </NN>
+                <NN className="text-[9px]" style={{ color: 'var(--muted)' }}>
+                  Peak week 7
+                </NN>
+                <NN className="text-[9px]" style={{ color: 'var(--muted)' }}>
+                  Test week 9
+                </NN>
+              </div>
             </div>
           </div>
-        )}
+        </div>
       </div>
     </div>
   );
@@ -902,14 +590,14 @@ const ProfileScreen = ({
           })}
         </div>
 
-        <div className="px-5 mb-6">
+        <div className="px-5 mt-8">
           <button
             type="button"
             onClick={onLogout}
-            className="w-full h-12 rounded-2xl border text-[11px] font-medium uppercase tracking-[0.22em] transition hover:opacity-70"
+            className="w-full h-14 rounded-2xl border flex items-center justify-center gap-2 active:scale-95 transition"
             style={{ borderColor: 'var(--border)', color: 'var(--muted)' }}
           >
-            Sign out
+            <span className="text-[11px] font-medium uppercase tracking-[0.2em]">Sign out</span>
           </button>
         </div>
       </div>
@@ -937,55 +625,44 @@ export default function App() {
   const isHydrated = useIsHydrated();
   const [currentView, setCurrentView] = useState<AppView>('home');
   const [currentWeek] = useState(1);
-  const [currentDay] = useState(1);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [nutritionView, setNutritionView] = useState('dashboard');
 
-  const [skin, setSkinState] = useState<SkinKey>(() => {
-    if (typeof window === 'undefined') return 'mono';
-    const stored = window.localStorage.getItem(SKIN_STORAGE_KEY);
-    return stored && stored in SKINS ? (stored as SkinKey) : 'mono';
+  const [skin, setSkin] = useState<SkinKey | null>(() => {
+    if (typeof window === 'undefined') return null;
+    const saved = localStorage.getItem(SKIN_STORAGE_KEY) as SkinKey;
+    return saved && SKINS[saved] ? saved : 'mono';
   });
 
   useEffect(() => {
-    applySkin(skin);
-    window.localStorage.setItem(SKIN_STORAGE_KEY, skin);
+    if (skin) {
+      applySkin(skin);
+    }
   }, [skin]);
 
-  useEffect(() => {
-    const checkUser = async () => {
-      try {
-        const {
-          data: { user },
-          error,
-        } = await supabase.auth.getUser();
-
-        if (error || !user) {
-          // If there's an error (like invalid refresh token), sign out to clear local state
-          if (error) {
-            console.warn('Auth check error, signing out:', error.message);
-            await supabase.auth.signOut();
-          }
-          router.push('/login');
-        } else {
-          await fetchProfile();
-        }
-      } catch (err) {
-        console.error('Unexpected auth error:', err);
-        router.push('/login');
-      }
-    };
-    checkUser();
-  }, [fetchProfile, router]);
+  const setSkinState = (s: SkinKey) => {
+    setSkin(s);
+    applySkin(s);
+    localStorage.setItem(SKIN_STORAGE_KEY, s);
+  };
 
   useEffect(() => {
-    if (!profile) return;
+    fetchProfile();
     fetchTrainingLogs();
-  }, [profile, fetchTrainingLogs]);
+  }, [fetchProfile, fetchTrainingLogs]);
+
+  const handleLogout = async () => {
+    await signOut();
+    router.push('/login');
+  };
+
+  const handleNav = (v: AppView) => {
+    setCurrentView(v);
+  };
 
   const bodyWeight = profile?.body_weight || 75;
 
-  const oneRMs = useMemo<Record<ExerciseType, number>>(
+  const oneRMs = useMemo(
     () => ({
       'Muscle-up': profile?.current_1rm_muscleup || 0,
       'Pull-up': profile?.current_1rm_pullup || 0,
@@ -996,8 +673,8 @@ export default function App() {
   );
 
   const template = useMemo(
-    () => getSessionTemplate(currentWeek, currentDay, oneRMs, bodyWeight),
-    [currentWeek, currentDay, oneRMs, bodyWeight]
+    () => getSessionTemplate(currentWeek, 1, oneRMs, bodyWeight),
+    [currentWeek, oneRMs, bodyWeight]
   );
 
   const nutritionTargets = useMemo(
@@ -1018,42 +695,26 @@ export default function App() {
     return meals
       .filter((m) => new Date(m.timestamp).toDateString() === today)
       .reduce(
-        (a, m) => ({
-          calories: a.calories + m.calories,
-          protein: a.protein + m.macros.protein,
-          carbs: a.carbs + m.macros.carbs,
-          fat: a.fat + m.macros.fat,
+        (acc, m) => ({
+          calories: acc.calories + m.calories,
+          protein: acc.protein + m.macros.protein,
+          carbs: acc.carbs + m.macros.carbs,
+          fat: acc.fat + m.macros.fat,
         }),
         { calories: 0, protein: 0, carbs: 0, fat: 0 }
       );
   }, [meals]);
 
-  const handleNav = (view: AppView) => {
-    setCurrentView(view);
-  };
-
-  const handleLogout = async () => {
-    await signOut();
-    router.push('/login');
-  };
-
-  if (!isHydrated || loading || !profile) {
+  if (!isHydrated || loading || skin === null) {
     return (
-      <div
-        className="min-h-screen flex items-center justify-center"
-        style={{ background: 'var(--bg)' }}
-      >
-        <Loader2 className="w-8 h-8 animate-spin" style={{ color: 'var(--fg)' }} />
+      <div className="h-screen w-full flex items-center justify-center bg-white">
+        <Loader2 className="animate-spin text-slate-400" />
       </div>
     );
   }
 
   if (profile && !profile.onboarding_completed) {
-    return (
-      <div className="min-h-screen bg-slate-50 text-slate-900 font-sans p-6 pt-12">
-        <OnboardingWizard />
-      </div>
-    );
+    return <OnboardingWizard />;
   }
 
   const completedSessionDates = completedSessions.map((s) => s.date);
@@ -1063,9 +724,8 @@ export default function App() {
       case 'home':
         return (
           <HomeScreen
+            profile={profile}
             onNav={handleNav}
-            profileGender={profile.gender}
-            displayName={profile.display_name}
             completedSessionDates={completedSessionDates}
             template={template}
             nutritionTotals={nutritionTotals}
@@ -1089,7 +749,7 @@ export default function App() {
       case 'profile':
         return (
           <ProfileScreen
-            key={profile.user_id}
+            key={profile?.user_id || 'guest'}
             profile={profile}
             bodyWeight={bodyWeight}
             oneRMs={oneRMs}

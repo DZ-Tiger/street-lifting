@@ -42,7 +42,11 @@ export const dbService = {
         if (error) {
           console.error(`DB Error (${table} ${action}):`, error);
           // Fallback to queue if it's a network-related error (PGRST116 is often 'not found' but here could be offline)
-          if (error.code === 'PGRST116' || error.message.includes('fetch') || error.status === 0) {
+          if (
+            error.code === 'PGRST116' ||
+            error.message.includes('fetch') ||
+            ('status' in error && error.status === 0)
+          ) {
             syncQueue.enqueue({ table, action, data: cleanData });
             return { data: cleanData, error: null, queued: true };
           }

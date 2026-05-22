@@ -1519,19 +1519,22 @@ export function NutritionScreen({
       const log = insertLog as { id: string; created_at: string } | null;
       const now = log?.created_at ? new Date(log.created_at) : new Date();
       const timeStr = now.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' });
-      addMeal({
-        id: log?.id ?? Math.random().toString(36).substring(2, 9),
-        time: timeStr,
-        timestamp: now.getTime(),
-        mealName: scanResult.mealName,
-        calories: finalCalories,
-        macros: { protein: finalProtein, carbs: finalCarbs, fat: finalFat },
-        micros: scanResult.micros,
-        portion,
-        baseCalories: scanResult.calories,
-        baseMacros: macros,
-        estimatedWeightGrams: scanResult.estimatedWeightGrams,
-      });
+      addMeal(
+        {
+          id: log?.id ?? Math.random().toString(36).substring(2, 9),
+          time: timeStr,
+          timestamp: now.getTime(),
+          mealName: scanResult.mealName,
+          calories: finalCalories,
+          macros: { protein: finalProtein, carbs: finalCarbs, fat: finalFat },
+          micros: scanResult.micros,
+          portion,
+          baseCalories: scanResult.calories,
+          baseMacros: macros,
+          estimatedWeightGrams: scanResult.estimatedWeightGrams,
+        },
+        user.id
+      );
       toast.success('Meal saved.');
       setImage(null);
       setScanResult(null);
@@ -1580,16 +1583,19 @@ export function NutritionScreen({
       const log = insertLog as { id: string; created_at: string } | null;
       const now = log?.created_at ? new Date(log.created_at) : new Date();
       const timeStr = now.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' });
-      addMeal({
-        id: log?.id ?? Math.random().toString(36).substring(2, 9),
-        time: timeStr,
-        timestamp: now.getTime(),
-        mealName: data.name,
-        calories: data.calories,
-        macros: { protein: data.protein, carbs: data.carbs, fat: data.fat },
-        micros: [],
-        portion: 1,
-      });
+      addMeal(
+        {
+          id: log?.id ?? Math.random().toString(36).substring(2, 9),
+          time: timeStr,
+          timestamp: now.getTime(),
+          mealName: data.name,
+          calories: data.calories,
+          macros: { protein: data.protein, carbs: data.carbs, fat: data.fat },
+          micros: [],
+          portion: 1,
+        },
+        user.id
+      );
       toast.success('Meal added.');
       setManualOpen(false);
     } catch (error) {
