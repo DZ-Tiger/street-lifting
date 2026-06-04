@@ -2,7 +2,7 @@
 
 import React, { useState, useMemo, useEffect, ReactNode } from 'react';
 import Image from 'next/image';
-import { AnimatePresence, motion } from 'framer-motion';
+import { AnimatePresence, animate, motion, useMotionValue } from 'framer-motion';
 import { useStore, getSessionTemplate, ExerciseType, UserProfile } from '@/store/useStore';
 import { useNutritionStore } from '@/store/useNutritionStore';
 import { calculateTargets, NutritionTargets } from '@/lib/nutrition';
@@ -113,14 +113,56 @@ const SmallRing = ({ pct }: { pct: number }) => {
 
 type AppView = 'home' | 'workout' | 'nutrition' | 'progress' | 'profile';
 
+const NAV_ITEMS: { k: AppView; l: string; i: LucideIcon }[] = [
+  { k: 'home', l: 'Home', i: Home },
+  { k: 'workout', l: 'Work', i: Dumbbell },
+  { k: 'nutrition', l: 'Eat', i: Utensils },
+  { k: 'progress', l: 'Stat', i: TrendingUp },
+  { k: 'profile', l: 'User', i: User },
+];
+
+// Geometry of the bar — buttons are h-12/w-12 (48px) laid out with gap-1 (4px)
+// inside a p-1 (4px) container, so the selector advances NAV_STEP per tab.
+const NAV_TAB = 48;
+const NAV_GAP = 4;
+const NAV_PAD = 4;
+const NAV_STEP = NAV_TAB + NAV_GAP; // 52px between adjacent tab origins
+
+const clampIndex = (i: number, max: number) => Math.max(0, Math.min(max, i));
+
+// Light haptic tick. Absent on iOS Safari, so guard it — there it's a silent no-op.
+const navHaptic = (ms: number) => {
+  if (typeof navigator !== 'undefined' && 'vibrate' in navigator) {
+    navigator.vibrate(ms);
+  }
+};
+
 const BottomNav = ({ active, onNav }: { active: AppView; onNav: (v: AppView) => void }) => {
-  const items: { k: AppView; l: string; i: LucideIcon }[] = [
-    { k: 'home', l: 'Home', i: Home },
-    { k: 'workout', l: 'Work', i: Dumbbell },
-    { k: 'nutrition', l: 'Eat', i: Utensils },
-    { k: 'progress', l: 'Stat', i: TrendingUp },
-    { k: 'profile', l: 'User', i: User },
-  ];
+  const items = NAV_ITEMS;
+  const lastIndex = items.length - 1;
+  const activeIndex = Math.max(
+    0,
+    items.findIndex((it) => it.k === active)
+  );
+
+  const x = useMotionValue(activeIndex * NAV_STEP);
+  const [dragging, setDragging] = useState(false);
+  const [hoverIndex, setHoverIndex] = useState(activeIndex);
+
+  // Spring the selector to the active tab whenever the view changes via a tap
+  // (or once a drag commits). Skipped while a finger is actively dragging so the
+  // pill stays glued to the touch point.
+  useEffect(() => {
+    if (dragging) return;
+    const controls = animate(x, activeIndex * NAV_STEP, {
+      type: 'spring',
+      bounce: 0.2,
+      duration: 0.6,
+    });
+    return () => controls.stop();
+  }, [activeIndex, dragging, x]);
+
+  const litIndex = dragging ? hoverIndex : activeIndex;
 
   return (
     <div
@@ -128,31 +170,85 @@ const BottomNav = ({ active, onNav }: { active: AppView; onNav: (v: AppView) => 
       style={{ paddingBottom: 'calc(var(--safe-bottom) + 1.25rem)' }}
     >
       <nav
-        className="flex items-center gap-1 p-1 rounded-[2rem] border shadow-2xl pointer-events-auto backdrop-blur-xl"
+        className="relative flex items-center gap-1 p-1 rounded-[2rem] border shadow-2xl pointer-events-auto"
         style={{
-          background: 'rgba(var(--bg-rgb, 255,255,255), 0.8)',
+          background: 'rgba(var(--bg-rgb, 255,255,255), 0.65)',
           borderColor: 'var(--border)',
+          // Both prefixes — iOS Safari only honours -webkit-backdrop-filter.
+          WebkitBackdropFilter: 'blur(24px) saturate(180%)',
+          backdropFilter: 'blur(24px) saturate(180%)',
+          WebkitUserSelect: 'none',
+          userSelect: 'none',
+          WebkitTouchCallout: 'none',
         }}
       >
-        {items.map((item) => {
-          const isActive = active === item.k;
+        {/* Specular top edge — simulates light catching thick glass. */}
+        <span
+          aria-hidden
+          className="pointer-events-none absolute inset-x-4 top-px h-px"
+          style={{
+            background: 'linear-gradient(90deg, transparent, rgba(255,255,255,0.55), transparent)',
+          }}
+        />
+
+        {/* Draggable selector — sits behind the icons (z-0). */}
+        <motion.div
+          aria-hidden
+          drag="x"
+          dragConstraints={{ left: 0, right: lastIndex * NAV_STEP }}
+          dragElastic={0.04}
+          dragMomentum={false}
+          onDragStart={() => {
+            setHoverIndex(activeIndex);
+            setDragging(true);
+            navHaptic(10);
+          }}
+          onDrag={() => {
+            const idx = clampIndex(Math.round(x.get() / NAV_STEP), lastIndex);
+            if (idx !== hoverIndex) {
+              setHoverIndex(idx);
+              navHaptic(6);
+            }
+          }}
+          onDragEnd={() => {
+            const idx = clampIndex(Math.round(x.get() / NAV_STEP), lastIndex);
+            setDragging(false);
+            onNav(items[idx].k);
+          }}
+          animate={{ scale: dragging ? 1.12 : 1 }}
+          transition={{ type: 'spring', bounce: 0.3, duration: 0.3 }}
+          className="absolute z-0 rounded-full border shadow-sm"
+          style={{
+            x,
+            left: NAV_PAD,
+            top: NAV_PAD,
+            width: NAV_TAB,
+            height: NAV_TAB,
+            background: 'var(--surface)',
+            borderColor: 'var(--border)',
+            boxShadow: dragging ? '0 8px 20px rgba(0,0,0,0.18)' : undefined,
+            touchAction: 'none',
+          }}
+        />
+
+        {items.map((item, i) => {
+          const isLit = litIndex === i;
+          const isActiveTab = activeIndex === i;
           return (
             <button
               key={item.k}
               onClick={() => onNav(item.k)}
-              className="relative flex items-center justify-center h-12 w-12 rounded-full transition-all active:scale-90"
-              style={{ color: isActive ? 'var(--fg)' : 'var(--muted)' }}
+              className="relative z-10 flex items-center justify-center h-12 w-12 rounded-full transition-transform active:scale-90"
+              style={{
+                color: isLit ? 'var(--fg)' : 'var(--muted)',
+                // The active tab overlaps the pill; make it transparent to pointer
+                // events so a press there lands on the pill and starts a drag.
+                pointerEvents: isActiveTab ? 'none' : 'auto',
+              }}
               aria-label={item.l}
+              aria-current={isActiveTab ? 'page' : undefined}
             >
-              {isActive && (
-                <motion.div
-                  layoutId="nav-pill"
-                  className="absolute inset-0 rounded-full shadow-sm border"
-                  style={{ background: 'var(--surface)', borderColor: 'var(--border)' }}
-                  transition={{ type: 'spring', bounce: 0.2, duration: 0.6 }}
-                />
-              )}
-              <item.i size={20} strokeWidth={isActive ? 2.5 : 2} className="relative z-10" />
+              <item.i size={20} strokeWidth={isLit ? 2.5 : 2} className="relative z-10" />
             </button>
           );
         })}
