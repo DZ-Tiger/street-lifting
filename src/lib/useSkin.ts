@@ -6,6 +6,7 @@ export const SKIN_STORAGE_KEY = 'street-flow-skin';
 export const SKINS = {
   mono: {
     '--bg': '#ffffff',
+    '--bg-rgb': '255,255,255',
     '--surface': '#fcfcfc',
     '--surface-2': '#f3f3f2',
     '--border': '#e7e6e3',
@@ -18,6 +19,7 @@ export const SKINS = {
   },
   carbon: {
     '--bg': '#0f0f0e',
+    '--bg-rgb': '15,15,14',
     '--surface': '#151513',
     '--surface-2': '#1c1c1a',
     '--border': '#272724',
@@ -30,6 +32,7 @@ export const SKINS = {
   },
   sand: {
     '--bg': '#f6f3ec',
+    '--bg-rgb': '246,243,236',
     '--surface': '#fbf9f3',
     '--surface-2': '#ede9df',
     '--border': '#d8d3c5',

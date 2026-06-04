@@ -36,6 +36,7 @@
 
   /* Skin tokens — default: mono. JS overrides via applySkin() on mount. */
   --bg: #ffffff;
+  --bg-rgb: 255,255,255;
   --surface: #fcfcfc;
   --surface-2: #f3f3f2;
   --border: #e7e6e3;
